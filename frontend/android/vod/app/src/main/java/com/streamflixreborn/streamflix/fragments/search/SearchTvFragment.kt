@@ -54,6 +54,12 @@ class SearchTvFragment : Fragment() {
     private var resultFilter: Int = 0
     private var lastResults: List<AppAdapter.Item> = emptyList()
     private var lastHasMore: Boolean = false
+    /** Posters in the grid right now; chips only point Down at a grid that has some. */
+    private var shownCount: Int = 0
+    /** Query and filter last put in the grid: a new one starts again at the first poster. */
+    private var shownKey: String? = null
+    /** A recent chip or voice search was used: land on the first poster once results arrive. */
+    private var focusResultsWhenReady = false
 
     private val appAdapter by lazy {
         AppAdapter().apply {
@@ -110,6 +116,8 @@ class SearchTvFragment : Fragment() {
 
                 when (state) {
                     is State.Searching, is State.GlobalSearching -> {
+                        // A new global search: its first answer starts at the top again.
+                        if (state is State.GlobalSearching) shownKey = null
                         binding.isLoading.apply {
                             root.visibility = View.VISIBLE
                             pbIsLoading.visibility = View.VISIBLE
@@ -124,6 +132,10 @@ class SearchTvFragment : Fragment() {
                         appAdapter.isLoading = false
                         binding.vgvSearch.visibility = View.VISIBLE
                         binding.isLoading.root.visibility = View.GONE
+                        if (focusResultsWhenReady && viewModel.query.isNotBlank()) {
+                            focusResultsWhenReady = false
+                            if (shownCount > 0) binding.vgvSearch.post { _binding?.vgvSearch?.requestFocus() }
+                        }
                     }
                     is State.SuccessGlobalSearching -> {
                         displayGlobalSearch(state.providerResults)
@@ -132,6 +144,7 @@ class SearchTvFragment : Fragment() {
                         binding.isLoading.root.visibility = View.GONE
                     }
                     is State.FailedSearching -> {
+                        focusResultsWhenReady = false
                         val code = (state.error as? retrofit2.HttpException)?.code()
                         if (code == 409 && !hasAutoCleared409) {
                             hasAutoCleared409 = true
@@ -188,6 +201,11 @@ class SearchTvFragment : Fragment() {
         val current = _binding ?: return
         val empty = current.etSearch.text.isNullOrBlank()
         com.streamflixreborn.streamflix.charm.VodSearchRecents.show(current.llSearchRecents, empty) { query ->
+            // Filling the box hides the chip row, and with it the focused chip.
+            // Park focus on the Global search switch right above, then hand it
+            // to the first poster when the results come in.
+            current.llGlobalSearch.requestFocus()
+            focusResultsWhenReady = true
             current.etSearch.setText(query)
             current.etSearch.setSelection(query.length)
             current.etSearch.removeCallbacks(liveSearch)
@@ -196,18 +214,54 @@ class SearchTvFragment : Fragment() {
         val recents = current.llSearchRecents.visibility == View.VISIBLE
         current.tvSearchHint.visibility = if (empty) View.VISIBLE else View.GONE
         current.tvSearchHint.text = if (recents) "Recent searches" else "Type two letters or more. Movies and series show up as you type."
-        val filters = current.llSearchFilter.visibility == View.VISIBLE
-        current.llGlobalSearch.nextFocusDownId = when {
-            recents -> current.llSearchRecents.id
-            filters -> current.llSearchFilter.id
-            else -> current.vgvSearch.id
-        }
+        wireFocus()
     }
 
-    /** The row a result in the top line goes Up to. */
+    /**
+     * Explicit D-pad links between the search box, the Global search switch,
+     * the chip rows and the results. The chip rows are plain containers that
+     * cannot take focus themselves, so pointing Down at a row went nowhere and
+     * the recent-search chips could not be reached. Down from a chip goes to
+     * the results only when there are some, so focus never drops into an
+     * empty grid and sticks there.
+     */
+    private fun wireFocus() {
+        val current = _binding ?: return
+        fun chips(row: android.widget.LinearLayout): List<View> =
+            if (row.visibility != View.VISIBLE) emptyList()
+            else (0 until row.childCount).map { row.getChildAt(it) }
+        val recents = chips(current.llSearchRecents)
+        val filters = chips(current.llSearchFilter)
+        (recents + filters).forEach { chip ->
+            if (chip.id == View.NO_ID) chip.id = View.generateViewId()
+            chip.isFocusableInTouchMode = true
+        }
+        val hasResults = shownCount > 0 && current.vgvSearch.visibility == View.VISIBLE
+        val chosenFilter = filters.getOrNull(resultFilter) ?: filters.firstOrNull()
+        // A failed search pointed Down at Retry; once it is hidden that link went nowhere.
+        current.etSearch.nextFocusDownId = current.llGlobalSearch.id
+        current.llGlobalSearch.nextFocusDownId = when {
+            recents.isNotEmpty() -> recents.first().id
+            chosenFilter != null -> chosenFilter.id
+            hasResults -> current.vgvSearch.id
+            else -> current.llGlobalSearch.id
+        }
+        (recents + filters).forEach { chip ->
+            chip.nextFocusUpId = current.llGlobalSearch.id
+            chip.nextFocusDownId = if (hasResults) current.vgvSearch.id else chip.id
+        }
+        current.vgvSearch.nextFocusUpId = aboveResultsId()
+    }
+
+    /** Where Up from the top line of results goes: the chosen filter chip, else the Global search switch. */
     private fun aboveResultsId(): Int {
         val current = _binding ?: return View.NO_ID
-        return if (current.llSearchFilter.visibility == View.VISIBLE) current.llSearchFilter.id else current.llGlobalSearch.id
+        val row = current.llSearchFilter
+        if (row.visibility == View.VISIBLE && row.childCount > 0) {
+            val chip = row.getChildAt(resultFilter.coerceIn(0, row.childCount - 1))
+            if (chip.id != View.NO_ID) return chip.id
+        }
+        return current.llGlobalSearch.id
     }
 
     private fun submitSearch(): Boolean {
@@ -303,23 +357,40 @@ class SearchTvFragment : Fragment() {
             repeatMode = Animation.REVERSE
         }
 
+        fun restoreHint(current: com.streamflixreborn.streamflix.databinding.FragmentSearchTvBinding) {
+            val isIptv = UserPreferences.currentProvider is IptvProvider
+            current.etSearch.hint = getString(if (isIptv) R.string.search_input_hint_iptv else R.string.search_input_hint)
+        }
+
+        // The voice screen answers after this page comes back, so every
+        // callback re-reads the binding: the page may have closed meanwhile.
         voiceHelper = VoiceRecognitionHelper(
             fragment = this,
-            onResult = { query ->
-                binding.btnSearchVoice.clearAnimation()
-                binding.etSearch.setText(query)
+            onResult = voiceResult@{ query ->
+                val current = _binding ?: return@voiceResult
+                current.etSearch.removeCallbacks(liveSearch)
+                current.etSearch.setText(query)
+                current.etSearch.setSelection(query.length)
+                current.etSearch.removeCallbacks(liveSearch)
+                focusResultsWhenReady = true
+                com.streamflixreborn.streamflix.charm.VodSearchRecents.add(requireContext(), query)
                 viewModel.search(query)
             },
-            onError = { msg ->
-                Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show()
-                binding.btnSearchVoice.clearAnimation()
-                        val isIptv = UserPreferences.currentProvider is IptvProvider
-        val hintStringRes = if (isIptv) R.string.search_input_hint_iptv else R.string.search_input_hint
-        binding.etSearch.hint = getString(hintStringRes)
+            onError = voiceError@{ msg ->
+                val current = _binding ?: return@voiceError
+                context?.let { Toast.makeText(it, msg, Toast.LENGTH_SHORT).show() }
+                current.btnSearchVoice.clearAnimation()
+                restoreHint(current)
             },
-            onListeningStateChanged = { isListening ->
-                binding.btnSearchVoice.startAnimation(blink)
-                binding.etSearch.hint = getString(R.string.voice_prompt)
+            onListeningStateChanged = voiceState@{ listening ->
+                val current = _binding ?: return@voiceState
+                if (listening) {
+                    current.btnSearchVoice.startAnimation(blink)
+                    current.etSearch.hint = getString(R.string.voice_prompt)
+                } else {
+                    current.btnSearchVoice.clearAnimation()
+                    restoreHint(current)
+                }
             }
         )
 
@@ -345,6 +416,21 @@ class SearchTvFragment : Fragment() {
         val hintStringRes = if (isIptv) R.string.search_input_hint_iptv else R.string.search_input_hint
         binding.etSearch.hint = getString(hintStringRes)
             viewModel.search("")
+        }
+
+        // Focus that lands on the grid itself (its poster was replaced by a new
+        // search, or nothing is laid out yet) is invisible and looks frozen.
+        // Hand it to the selected poster, or back to the search controls.
+        binding.vgvSearch.setOnFocusChangeListener { grid, hasFocus ->
+            if (!hasFocus) return@setOnFocusChangeListener
+            grid.post {
+                val current = _binding ?: return@post
+                val vgv = current.vgvSearch
+                if (!vgv.isFocused) return@post
+                val poster = vgv.findViewHolderForAdapterPosition(vgv.selectedPosition)?.itemView
+                    ?: vgv.getChildAt(0)
+                if (poster == null || !poster.requestFocus()) current.llGlobalSearch.requestFocus()
+            }
         }
 
         binding.vgvSearch.apply {
@@ -408,10 +494,7 @@ class SearchTvFragment : Fragment() {
                 displaySearch(lastResults, lastHasMore)
             }
         }
-        binding.vgvSearch.nextFocusUpId = aboveResultsId()
-        showRecents()
-
-        appAdapter.submitList(list.filter {
+        val shown = list.filter {
             when (resultFilter) {
                 1 -> it is Movie
                 2 -> it is TvShow
@@ -422,7 +505,19 @@ class SearchTvFragment : Fragment() {
                 is Movie -> it.itemType = AppAdapter.Type.MOVIE_GRID_TV_ITEM
                 is TvShow -> it.itemType = AppAdapter.Type.TV_SHOW_GRID_TV_ITEM
             }
-        })
+        }
+        shownCount = shown.size
+        // A new search or filter starts at the first poster. Without this the
+        // grid kept the old selection, which could be past the end of the new
+        // list, so moving Down into it found no poster and focus stuck.
+        val key = viewModel.query + "#" + resultFilter
+        if (key != shownKey) {
+            shownKey = key
+            binding.vgvSearch.selectedPosition = 0
+        }
+        showRecents()
+
+        appAdapter.submitList(shown)
 
         if (hasMore && viewModel.query != "") {
             appAdapter.setOnLoadMoreListener { viewModel.loadMore() }
@@ -456,10 +551,17 @@ class SearchTvFragment : Fragment() {
         }
 
         com.streamflixreborn.streamflix.charm.VodSearchRecents.filters(binding.llSearchFilter, emptyList(), 0) {}
-        binding.vgvSearch.nextFocusUpId = aboveResultsId()
+        shownCount = categories.size
+        // Providers answer one by one; only a new global search goes back to the top.
+        val key = "global"
+        if (key != shownKey) {
+            shownKey = key
+            binding.vgvSearch.selectedPosition = 0
+        }
         currentGridColumns = 1
         binding.vgvSearch.setNumColumns(currentGridColumns) // La lista de categorías es una sola columna vertical
         appAdapter.submitList(categories)
         appAdapter.setOnLoadMoreListener(null)
+        showRecents()
     }
 }

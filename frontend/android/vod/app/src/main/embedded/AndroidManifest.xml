@@ -7,6 +7,7 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <queries>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent>
         <intent><action android:name="android.intent.action.VIEW" /><data android:mimeType="video/*" /></intent>
         <package android:name="org.smarttube.stable" /><package android:name="org.smarttube.beta" />
         <package android:name="com.google.android.youtube" /><package android:name="com.google.android.tv.youtube" />

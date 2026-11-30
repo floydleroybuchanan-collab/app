@@ -219,6 +219,15 @@ class VodFocusCoordinator(
         // this one; if it would leave the page (the VOD top bar) while the page
         // still has something above (Watch, Episodes, Seasons, another row),
         // the nearest of those wins. The top bar is reached from the top row.
+        // UP inside a vertical grid or list that still has rows above (scrolled
+        // off screen, or still scrolling): the list itself moves up a row and
+        // scrolls. Its focus search answers "stay here" while it scrolls, which
+        // the fallbacks below took as "nothing above" and sent focus out of the
+        // list (search results jumped back to the search box).
+        if (key == KeyEvent.KEYCODE_DPAD_UP && inContent && content != null &&
+            hasRowsAboveInList(current, content)) {
+            return false
+        }
         if (key == KeyEvent.KEYCODE_DPAD_UP && inContent && content != null) {
             val native = current.focusSearch(View.FOCUS_UP)
             val nativeOnPage = native != null && native !== current &&
@@ -260,6 +269,21 @@ class VodFocusCoordinator(
         var ancestor = view.parent as? View
         while (ancestor != null && ancestor !== content) {
             if (ancestor.canScrollHorizontally(-1)) return true
+            ancestor = ancestor.parent as? View
+        }
+        return false
+    }
+
+    /** True when [view] sits in a vertical list inside [content] that can still scroll up or is scrolling. */
+    private fun hasRowsAboveInList(view: View, content: View): Boolean {
+        var ancestor = view.parent as? View
+        while (ancestor != null && ancestor !== content) {
+            if (ancestor is androidx.recyclerview.widget.RecyclerView &&
+                ancestor.layoutManager?.canScrollVertically() == true &&
+                (ancestor.canScrollVertically(-1) ||
+                    ancestor.scrollState != androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE)) {
+                return true
+            }
             ancestor = ancestor.parent as? View
         }
         return false

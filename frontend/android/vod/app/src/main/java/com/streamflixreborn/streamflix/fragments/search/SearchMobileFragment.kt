@@ -178,23 +178,37 @@ class SearchMobileFragment : Fragment() {
             repeatMode = Animation.REVERSE
         }
 
+        fun restoreHint(current: com.streamflixreborn.streamflix.databinding.FragmentSearchMobileBinding) {
+            val isIptv = UserPreferences.currentProvider is IptvProvider
+            current.etSearch.hint = getString(if (isIptv) R.string.search_input_hint_iptv else R.string.search_input_hint)
+        }
+
+        // The voice screen answers after this page comes back, so every
+        // callback re-reads the binding: the page may have closed meanwhile.
         voiceHelper = VoiceRecognitionHelper(
             fragment = this,
-            onResult = { query ->
-                binding.btnSearchVoice.clearAnimation()
-                binding.etSearch.setText(query)
+            onResult = voiceResult@{ query ->
+                val current = _binding ?: return@voiceResult
+                current.etSearch.setText(query)
+                current.etSearch.setSelection(query.length)
+                com.streamflixreborn.streamflix.charm.VodSearchRecents.add(requireContext(), query)
                 viewModel.search(query)
             },
-            onError = { msg ->
-                Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show()
-                binding.btnSearchVoice.clearAnimation()
-                        val isIptv = UserPreferences.currentProvider is IptvProvider
-        val hintStringRes = if (isIptv) R.string.search_input_hint_iptv else R.string.search_input_hint
-        binding.etSearch.hint = getString(hintStringRes)
+            onError = voiceError@{ msg ->
+                val current = _binding ?: return@voiceError
+                context?.let { Toast.makeText(it, msg, Toast.LENGTH_SHORT).show() }
+                current.btnSearchVoice.clearAnimation()
+                restoreHint(current)
             },
-            onListeningStateChanged = { isListening ->
-                binding.btnSearchVoice.startAnimation(blink)
-                binding.etSearch.hint = getString(R.string.voice_prompt)
+            onListeningStateChanged = voiceState@{ listening ->
+                val current = _binding ?: return@voiceState
+                if (listening) {
+                    current.btnSearchVoice.startAnimation(blink)
+                    current.etSearch.hint = getString(R.string.voice_prompt)
+                } else {
+                    current.btnSearchVoice.clearAnimation()
+                    restoreHint(current)
+                }
             }
         )
 
