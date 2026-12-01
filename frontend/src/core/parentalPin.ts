@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { storage } from "@/src/utils/storage";
 import {
+  isNewParentalPin,
   normalizeParentalPin,
   setParentalPinMemory,
   verifyParentalPin as verifyParentalPinCore,
@@ -72,7 +73,11 @@ export function verifyParentalPin(candidate: string): boolean {
   return verifyParentalPinCore(candidate);
 }
 
-export async function setParentalPin(pin: string | null): Promise<void> {
+export { PARENTAL_PIN_LENGTH, isNewParentalPin, parentalPinLength } from "./parentalPinCore";
+
+/** Saves a new 4-number PIN (null removes it). Anything else is refused and returns false. */
+export async function setParentalPin(pin: string | null): Promise<boolean> {
+  if (pin !== null && !isNewParentalPin(pin)) return false;
   mutationEpoch += 1;
   const next = setParentalPinMemory(pin);
   cached = { ...cached, pin: next };
@@ -86,6 +91,7 @@ export async function setParentalPin(pin: string | null): Promise<void> {
     await storage.secureRemove(PIN_KEY);
     await storage.removeItem(PIN_KEY);
   }
+  return true;
 }
 
 export async function setLockedGroups(groups: string[]): Promise<void> {

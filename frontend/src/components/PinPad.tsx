@@ -7,7 +7,9 @@ const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "back", "0", "ok"] as
 
 /**
  * A number pad for the parent PIN that works with a TV remote and by touch.
- * `onSubmit` returns an error message to show, or null when the PIN was accepted.
+ * It takes exactly `length` numbers (4 for every new PIN) and checks them as
+ * soon as the last one is typed. `onSubmit` returns an error message to show,
+ * or null when the PIN was accepted.
  */
 export function PinPad({
   title,
@@ -16,6 +18,7 @@ export function PinPad({
   onSubmit,
   onCancel,
   testID,
+  length = 4,
 }: {
   title: string;
   hint?: string;
@@ -23,31 +26,44 @@ export function PinPad({
   onSubmit: (pin: string) => string | null | Promise<string | null>;
   onCancel?: () => void;
   testID?: string;
+  length?: number;
 }) {
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const press = useCallback(async (key: (typeof KEYS)[number]) => {
-    if (busy) return;
-    if (key === "back") { setPin((value) => value.slice(0, -1)); setError(null); return; }
-    if (key !== "ok") { setPin((value) => (value.length >= 8 ? value : value + key)); setError(null); return; }
-    if (pin.length < 4) { setError("The PIN has 4 to 8 numbers."); return; }
+  const submit = useCallback(async (value: string) => {
     setBusy(true);
     try {
-      const problem = await onSubmit(pin);
+      const problem = await onSubmit(value);
       if (problem) { setError(problem); setPin(""); }
     } finally {
       setBusy(false);
     }
-  }, [busy, onSubmit, pin]);
+  }, [onSubmit]);
+
+  const press = useCallback((key: (typeof KEYS)[number]) => {
+    if (busy) return;
+    if (key === "back") { setPin((value) => value.slice(0, -1)); setError(null); return; }
+    if (key === "ok") {
+      if (pin.length !== length) { setError(`The PIN has ${length} numbers.`); return; }
+      void submit(pin);
+      return;
+    }
+    if (pin.length >= length) return;
+    const next = pin + key;
+    setPin(next);
+    setError(null);
+    // The last number checks the PIN straight away.
+    if (next.length === length) void submit(next);
+  }, [busy, length, pin, submit]);
 
   return (
     <View style={styles.wrap} testID={testID}>
       <Text style={styles.title}>{title}</Text>
       {hint ? <Text style={styles.hint}>{hint}</Text> : null}
       <View style={styles.dots} accessibilityLabel={`${pin.length} numbers entered`}>
-        {Array.from({ length: Math.max(4, pin.length) }).map((_, index) => (
+        {Array.from({ length }).map((_, index) => (
           <View key={index} style={[styles.dot, index < pin.length && styles.dotOn]} />
         ))}
       </View>
@@ -57,7 +73,7 @@ export function PinPad({
           <Pressable
             key={key}
             hasTVPreferredFocus={index === 0}
-            onPress={() => void press(key)}
+            onPress={() => press(key)}
             accessibilityLabel={key === "back" ? "Delete" : key === "ok" ? submitLabel : key}
             style={({ focused }: any) => [styles.key, key === "ok" && styles.okKey, focused && styles.focused]}
             testID={testID ? `${testID}-${key}` : undefined}

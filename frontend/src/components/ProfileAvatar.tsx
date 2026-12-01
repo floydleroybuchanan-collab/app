@@ -14,7 +14,8 @@ export function ProfileAvatar({ avatar, name, size }: { avatar: Avatar; name: st
   const source = avatar.kind === "builtin" ? builtinAvatarSource(avatar.id) : failed ? null : { uri: avatar.uri };
   const round = { width: size, height: size, borderRadius: size / 2 };
   return (
-    <View style={[styles.frame, round]}>
+    // Built-in pictures are glass bubbles with their own edge: no backing color behind them.
+    <View style={[styles.frame, avatar.kind === "builtin" && styles.clear, round]}>
       {source ? (
         <Image
           source={source}
@@ -35,5 +36,6 @@ export function ProfileAvatar({ avatar, name, size }: { avatar: Avatar; name: st
 
 const styles = StyleSheet.create({
   frame: { overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: "#5B2BB5" },
+  clear: { backgroundColor: "transparent" },
   initial: { color: "#fff", fontFamily: fonts.bold },
 });

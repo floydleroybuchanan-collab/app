@@ -70,7 +70,8 @@ test("16 built-in pictures and device photos kept under 100 KB", async () => {
   for (const group of ["man", "woman", "boy", "girl"])
     for (let n = 1; n <= 4; n += 1) {
       const file = await stat(new URL(`../assets/avatars/${group}_${n}.png`, import.meta.url));
-      assert.ok(file.size > 0 && file.size < 40 * 1024, `${group}_${n}.png`);
+      // 3D glass pictures: small PNGs, never more than 100 KB each.
+      assert.ok(file.size > 0 && file.size < 100 * 1024, `${group}_${n}.png`);
     }
   const module = await text("android/app/src/main/java/com/charmiptv/app/CharmProfileModule.kt");
   assert.match(module, /const val MAX_OUTPUT_BYTES = 100 \* 1024/);
@@ -78,4 +79,22 @@ test("16 built-in pictures and device photos kept under 100 KB", async () => {
   assert.match(module, /BitmapFactory\.Options\(\)\.apply \{ inSampleSize = sample \}/);
   const pkg = await text("android/app/src/main/java/com/charmiptv/app/CharmVodPackage.kt");
   assert.match(pkg, /CharmProfileModule\(context\)/);
+});
+
+test("every new parent PIN is exactly 4 numbers; an older longer PIN still unlocks", async () => {
+  const core = await import("../src/core/parentalPinCore.ts");
+  assert.equal(core.PARENTAL_PIN_LENGTH, 4);
+  assert.equal(core.isNewParentalPin("1234"), true);
+  for (const bad of ["123", "12345", "12a4", "", null]) assert.equal(core.isNewParentalPin(bad), false);
+  core.setParentalPinMemory("123456");
+  assert.equal(core.parentalPinLength(), 6);
+  assert.equal(core.verifyParentalPin("123456"), true);
+  core.setParentalPinMemory(null);
+  assert.equal(core.parentalPinLength(), 4);
+  const pin = await text("src/core/parentalPin.ts");
+  assert.match(pin, /if \(pin !== null && !isNewParentalPin\(pin\)\) return false;/);
+  const pad = await text("src/components/PinPad.tsx");
+  assert.match(pad, /if \(next\.length === length\) void submit\(next\);/);
+  const settings = await text("app/(tabs)/settings.tsx");
+  assert.ok(settings.includes("if (!/^\\d{4}$/.test(pinDraft))"));
 });

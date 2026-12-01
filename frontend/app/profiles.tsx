@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -12,7 +12,7 @@ import { useTvBackHandler } from "@/src/hooks/use-tv-back-to-guide";
 import { useTvRouteEntryFocus } from "@/src/hooks/use-tv-route-entry-focus";
 import { goToTab } from "@/src/utils/goToTab";
 import { useStore } from "@/src/store";
-import { setParentalPin, useParentalPin, verifyParentalPin } from "@/src/core/parentalPin";
+import { parentalPinLength, setParentalPin, useParentalPin, verifyParentalPin } from "@/src/core/parentalPin";
 import {
   AVATAR_GROUPS,
   BUILTIN_AVATARS,
@@ -75,6 +75,9 @@ export default function ProfilesScreen() {
     for (const uri of pickedRef.current) if (uri !== keep) discardProfilePhoto(uri);
     pickedRef.current = [];
   }, []);
+
+  // Leaving the page any way (menu, rail) throws away a picture that was never saved.
+  useEffect(() => () => discardPicked(), [discardPicked]);
 
   const closeEditor = useCallback(() => {
     discardPicked();
@@ -205,6 +208,7 @@ export default function ProfilesScreen() {
           return null;
         }}
         onCancel={() => goToTab(router, "/settings")}
+        length={parentalPinLength()}
         testID="profiles-pin"
       />
     );
@@ -634,6 +638,7 @@ function PinFlow({ step, setStep, onDone }: { step: NonNullable<PinStep>; setSte
           return null;
         }}
         onCancel={() => setStep(null)}
+        length={parentalPinLength()}
         testID="profiles-pin-current"
       />
     );
@@ -643,7 +648,7 @@ function PinFlow({ step, setStep, onDone }: { step: NonNullable<PinStep>; setSte
       <PinPad
         key="new"
         title={step.mode === "create" ? "Create the parent PIN" : "New parent PIN"}
-        hint={step.retry ? "The two PINs were different. Choose the PIN again." : "Choose 4 to 8 numbers. Children should not know it."}
+        hint={step.retry ? "The two PINs were different. Choose the PIN again." : "Choose 4 numbers. Children should not know it."}
         submitLabel="Next"
         onSubmit={(pin) => { setStep({ ...step, stage: "confirm", first: pin, retry: false }); return null; }}
         onCancel={() => setStep(null)}
@@ -659,7 +664,7 @@ function PinFlow({ step, setStep, onDone }: { step: NonNullable<PinStep>; setSte
       submitLabel="Save PIN"
       onSubmit={async (pin) => {
         if (pin !== step.first) { setStep({ ...step, stage: "new", first: undefined, retry: true }); return null; }
-        await setParentalPin(pin);
+        if (!(await setParentalPin(pin))) return "The PIN must be 4 numbers.";
         const then = step.then;
         setStep(null);
         onDone("The parent PIN was saved.");

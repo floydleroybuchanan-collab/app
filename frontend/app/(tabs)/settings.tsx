@@ -1115,12 +1115,12 @@ function SettingsScreenContent() {
                 <View style={styles.pinInputRow}>
                   <TextInput
                     value={pinDraft}
-                    onChangeText={(value) => setPinDraft(value.replace(/\D/g, "").slice(0, 8))}
-                    placeholder="4–8 digit PIN"
+                    onChangeText={(value) => setPinDraft(value.replace(/\D/g, "").slice(0, 4))}
+                    placeholder="New 4-digit PIN"
                     placeholderTextColor={tvColors.textMuted}
                     keyboardType="number-pad"
                     secureTextEntry
-                    maxLength={8}
+                    maxLength={4}
                     style={styles.pinInput}
                     testID="settings-parental-pin"
                   />
@@ -1134,8 +1134,8 @@ function SettingsScreenContent() {
                         setBackupStatus("Type the current PIN first to change it.");
                         return;
                       }
-                      if (pinDraft.replace(/\D/g, "").length < 4) {
-                        setBackupStatus("PIN must be at least 4 digits.");
+                      if (!/^\d{4}$/.test(pinDraft)) {
+                        setBackupStatus("The PIN must be exactly 4 numbers.");
                         return;
                       }
                       parental.setPin(pinDraft);

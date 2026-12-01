@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { NativeModules, Platform } from "react-native";
 import { storage } from "@/src/utils/storage";
 import { lockParentalSession } from "@/src/core/parentalPin";
+import { cancelReminder } from "@/src/utils/notifications";
 
 /**
  * Viewer profiles, kept on this device only.
@@ -324,7 +325,15 @@ export async function deleteProfile(id: string): Promise<string | null> {
   if (id === MAIN_PROFILE_ID) return "The Main profile cannot be deleted.";
   if (id === activeId) return "Switch to another profile before deleting this one.";
   if (!profiles.some((profile) => profile.id === id)) return null;
+  // Its reminders were scheduled with the system: cancel them so none fire for a deleted profile.
+  const reminders = await storage.getItem<unknown>(personalStorageKey("gs_reminders", id), []);
   if (!(await writeRegistry(profiles.filter((profile) => profile.id !== id)))) return "This profile could not be deleted. Try again.";
+  if (Array.isArray(reminders)) {
+    for (const reminder of reminders) {
+      const notificationId = reminder && typeof reminder === "object" ? (reminder as { notificationId?: unknown }).notificationId : null;
+      if (typeof notificationId === "string" && notificationId) await cancelReminder(notificationId).catch(() => undefined);
+    }
+  }
   for (const key of PERSONAL_STORAGE_KEYS) await storage.removeItem(personalStorageKey(key, id));
   await nativeProfile()?.deleteData?.(id).catch(() => undefined);
   return null;

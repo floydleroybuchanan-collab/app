@@ -3,7 +3,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { PurpleTvShell } from "@/src/components/PurpleTvShell";
 import { goToTab } from "@/src/utils/goToTab";
-import { verifyParentalPin } from "@/src/core/parentalPin";
+import { parentalPinLength, verifyParentalPin } from "@/src/core/parentalPin";
 import { unlockSettingsForSession, useActiveProfile, useSettingsOpen } from "@/src/core/profiles";
 import { PinPad } from "@/src/components/PinPad";
 import { fonts, tvColors, ph } from "@/src/theme";
@@ -29,6 +29,7 @@ export function SettingsLock({ children, onCancel }: { children: React.ReactNode
           return null;
         }}
         onCancel={onCancel}
+        length={parentalPinLength()}
         testID="settings-lock-pin"
       />
     </View>

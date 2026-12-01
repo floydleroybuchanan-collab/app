@@ -98,11 +98,15 @@ object VodProfile {
         anchor: android.view.View,
     ) {
         val message = when {
-            (destination.id == com.streamflixreborn.streamflix.R.id.settings ||
-                destination.id == com.streamflixreborn.streamflix.R.id.providers) && !settingsAllowed ->
+            destination.id == com.streamflixreborn.streamflix.R.id.settings && !settingsAllowed ->
                 "VOD settings are locked on the ${rules.name} profile. A parent can unlock Settings with the PIN."
+            // The provider list stays open while VOD has no provider yet, or VOD could never start.
+            destination.id == com.streamflixreborn.streamflix.R.id.providers && !settingsAllowed &&
+                com.streamflixreborn.streamflix.utils.UserPreferences.currentProvider != null ->
+                "VOD settings are locked on the ${rules.name} profile. A parent can unlock Settings with the PIN."
+            // Judged by the genre's name; a page opened without one is left to the title check.
             destination.id == com.streamflixreborn.streamflix.R.id.genre &&
-                !allowsGenre(args?.getString("name").orEmpty().ifBlank { args?.getString("id").orEmpty() }) ->
+                !args?.getString("name").isNullOrBlank() && !allowsGenre(args?.getString("name").orEmpty()) ->
                 "That genre is not available on the ${rules.name} profile."
             else -> null
         } ?: return

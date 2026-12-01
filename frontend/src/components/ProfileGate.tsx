@@ -4,7 +4,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
 import { useAuth } from "@/src/auth/AuthContext";
 import { stopAllPlaybackSessions } from "@/src/core/playbackSession";
-import { loadParentalPin, useParentalPin, verifyParentalPin } from "@/src/core/parentalPin";
+import { loadParentalPin, parentalPinLength, useParentalPin, verifyParentalPin } from "@/src/core/parentalPin";
 import {
   activateProfile,
   getActiveProfile,
@@ -175,6 +175,7 @@ function WhoIsWatching({ fromApp, onEnter }: { fromApp: boolean; onEnter: (id: s
               return null;
             }}
             onCancel={() => setPinFor(null)}
+            length={parentalPinLength()}
             testID="profile-gate-pin"
           />
         </View>
