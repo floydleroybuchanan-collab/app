@@ -6,18 +6,18 @@
   },
   "app/src/main/java/com/streamflixreborn/streamflix/fragments/player/PlayerMobileFragment.kt": {
     "upstream": "567f17a971b1bef0ff4e9607031c0bcb4f5ddb20348c9a512ad97b61459ccca2",
-    "sha256": "6d49c2e7dd87accd330ca78c3357110b6b534d3d96b4ad3aa300df7365d0ae79",
-    "reason": "Visible source picker, bounded fallback, source resume and optional embedded Nova handoff. RC9: one fresh resolution for expired debrid playback links; retain resume, bounded fallback and source selection. Aspect ratio opens a drawer (AspectPicker) listing the five PLAYER_RESIZE_CHOICES modes by name instead of cycling blind. 2549: updatePlayerScale no longer applies a manual surface scale (every offered mode is now a real resizeMode), and is called on video load so the saved default always re-applies."
+    "sha256": "8cf9f8f433f919c15fd693f44dd565bb570679d226ad332b2aa68318f9bda3c0",
+    "reason": "Visible source picker, bounded fallback, source resume and optional embedded Nova handoff. RC9: one fresh resolution for expired debrid playback links; retain resume, bounded fallback and source selection. Aspect ratio opens a drawer (AspectPicker) listing the five PLAYER_RESIZE_CHOICES modes by name instead of cycling blind. 2549: updatePlayerScale no longer applies a manual surface scale (every offered mode is now a real resizeMode), and is called on video load so the saved default always re-applies. 2700: a Sources press or a source picked on the title page opens the source list (or plays that source) as soon as sources load; closing the list before anything has played returns to the title page. 2700 (2): Watch Now tries the source that played this title or show last (VodLastSource) when no next-episode server is carried."
   },
   "app/src/main/java/com/streamflixreborn/streamflix/fragments/player/PlayerTvFragment.kt": {
     "upstream": "38267867288505ef6e249339e086db5459d973bc4bb461403f88746afdf502a7",
-    "sha256": "a6ca82d0f60b4d21a084b7b021ae63aa07af6fb6437fa489def5e4c298f12a40",
-    "reason": "TV source picker and focus integration, bounded fallback, resume and embedded Nova handoff. RC9: one fresh resolution for expired debrid playback links; retain resume, bounded fallback and source selection. RC focus pass: dedicated Stop control, Down navigation, and return-to-origin cleanup without changing source resolution. RC26: temporary verified platform-Original upper-left player badge, automatically canceled with player view and faded after 60 seconds. RC25.2 embedded host safety: preserve orientation and system bars on exit and share authenticated provider cookie jar with Media3. 2529 (owner-approved): platform-Original player badge and Skip intro no longer shown; Down from the playback buttons goes to the button row. 2549: Aspect ratio opens a drawer (AspectPicker) listing the same five PLAYER_RESIZE_CHOICES modes the mobile player offers (Fit/Fill/Zoom/ZoomWidth/ZoomHeight) - the former three stretch/zoom variants that this fragment's geometry reset always undid are retired in favor of resizeMode-only modes, so every offered choice now actually changes the picture here too."
+    "sha256": "deb6412ccd3255a0586b877fd126ea4e3b2ee9282600cb281fd4d84aec4b0f64",
+    "reason": "TV source picker and focus integration, bounded fallback, resume and embedded Nova handoff. RC9: one fresh resolution for expired debrid playback links; retain resume, bounded fallback and source selection. RC focus pass: dedicated Stop control, Down navigation, and return-to-origin cleanup without changing source resolution. RC26: temporary verified platform-Original upper-left player badge, automatically canceled with player view and faded after 60 seconds. RC25.2 embedded host safety: preserve orientation and system bars on exit and share authenticated provider cookie jar with Media3. 2529 (owner-approved): platform-Original player badge and Skip intro no longer shown; Down from the playback buttons goes to the button row. 2549: Aspect ratio opens a drawer (AspectPicker) listing the same five PLAYER_RESIZE_CHOICES modes the mobile player offers (Fit/Fill/Zoom/ZoomWidth/ZoomHeight) - the former three stretch/zoom variants that this fragment's geometry reset always undid are retired in favor of resizeMode-only modes, so every offered choice now actually changes the picture here too. 2700: a Sources press or a source picked on the title page opens the source list (or plays that source) as soon as sources load, before anything plays; closing the list before anything has played returns to the title page. 2700 (2): Watch Now tries the source that played this title or show last (VodLastSource) when no next-episode server is carried."
   },
   "app/src/main/java/com/streamflixreborn/streamflix/fragments/player/PlayerViewModel.kt": {
     "upstream": "818d91dcbd2989c2f9a0f100ab53227ada9dfb3d76a7a188ca8cbc688e37f04f",
-    "sha256": "d36156f1dfa3ded9119c2cd73b22df5c2f2e59af37e8c6a12a1ae6d2bceca750",
-    "reason": "Unified direct, torrent and supported host resolution; account invalidation and cancellation; preserve playback, subtitles and resume. RC9: one fresh resolution for expired debrid playback links; retain resume, bounded fallback and source selection."
+    "sha256": "92578c3e188938f817f048559792874bf4dfc921cefd4f7b0400ea597fad201b",
+    "reason": "Unified direct, torrent and supported host resolution; account invalidation and cancellation; preserve playback, subtitles and resume. RC9: one fresh resolution for expired debrid playback links; retain resume, bounded fallback and source selection. 2700: Real-Debrid sources are listed above the free ones (SourceOrder) and appear as soon as found, before the slower cloud check updates them. 2700 (2): uses a link the movie page already looked up (VodPrefetch, provider sources only) and remembers a source once its video track opens (VodLastSource)."
   },
   "app/src/main/java/com/streamflixreborn/streamflix/fragments/player/settings/PlayerSettingsMobileView.kt": {
     "upstream": "b78a9e8624dcf1ae7f0f2298a829b93b97392e6787e904ab18c32a02ceeaed4a",
@@ -43,5 +43,10 @@
     "upstream": "b325f2970b9b9832157b64279e3ca9181a1f49f47c991a0c2441ddf29a78ddf2",
     "sha256": "3f808a6826ed28dd4e1d69c6ca2ce095a402c244fac1980a96833c040b3b92cc",
     "reason": "Remove original and resolved video URL logging; preserve existing discovery and extraction behavior."
+  },
+  "app/src/main/java/com/streamflixreborn/streamflix/database/AppDatabase.kt": {
+    "upstream": "e96ecb3eba49cf5f3931a8a466242843c19a302f97ea66fd04fcd45d93e08228",
+    "sha256": "f1986a8e10fbd966c687bcfd8d4796e4638bcae9161a8864aea5ffdedc1167d6",
+    "reason": "2700: Charming MediaLab profiles. Main keeps \"<provider>.db\"; every other profile opens its own \"<provider>__p_<id>.db\" (databaseNameFor and buildDatabase use VodProfile.fileSuffix()), and the open instance is keyed by provider and profile so switching profile opens that profile's file. Schema, migrations and DAOs are unchanged."
   }
 }

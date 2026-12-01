@@ -4,6 +4,7 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 import { useFocusEffect, useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
 import { Ionicons } from "@expo/vector-icons";
+import { Image } from "expo-image";
 import * as Haptics from "expo-haptics";
 import { PurpleTvShell, usePurpleTvDrawer } from "@/src/components/PurpleTvShell";
 import { PurpleDrawerButton } from "@/src/components/PurpleDrawerButton";
@@ -19,6 +20,12 @@ import { searchNativeEpg } from "@/src/nativeEpg";
 import { requestNativeFocusWithRetry } from "@/src/utils/tvFocus";
 import { addTvKeyListener } from "@/src/utils/tvRemote";
 import { usePhoneUi } from "@/src/utils/tvLayout";
+import { searchVod, vodTitleSection, type VodRecentItem } from "@/src/core/vodRecent";
+import { useActiveProfile } from "@/src/core/profiles";
+
+// Movies and series come from the VOD provider over the network: wait for
+// typing to pause a little longer than the on-device channel search.
+const VOD_SEARCH_DELAY_MS = 420;
 
 const KEYS = ["Q","W","E","R","T","Y","U","I","O","P","A","S","D","F","G","H","J","K","L","Z","X","C","V","B","N","M"];
 const DIGITS = ["1","2","3","4","5","6","7","8","9","0"];
@@ -36,6 +43,10 @@ function SearchScreenContent() {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [preferKeyFocus, setPreferKeyFocus] = useState(true);
   const [nativePrograms, setNativePrograms] = useState<{ channel: Channel; program: Program }[]>([]);
+  const [vodResults, setVodResults] = useState<VodRecentItem[]>([]);
+  const [vodSearching, setVodSearching] = useState(false);
+  // Movies and Series are not searched on a profile without Video OnDemand.
+  const vodAllowed = useActiveProfile().rules.vod;
   const firstResultRef = useRef<unknown>(null);
   const firstKeyRef = useRef<unknown>(null);
   const focusResultsWhenReadyRef = useRef(false);
@@ -80,6 +91,32 @@ function SearchScreenContent() {
       .catch(() => { if (!cancelled) setNativePrograms([]); });
     return () => { cancelled = true; };
   }, [channels, debouncedQuery]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const value = debouncedQuery.trim();
+    // Results for an older query are never shown under a new one.
+    setVodResults([]);
+    if (value.length < 2 || !vodAllowed) {
+      setVodSearching(false);
+      return;
+    }
+    setVodSearching(true);
+    const timer = setTimeout(() => {
+      void searchVod(value).then((items) => {
+        if (cancelled) return;
+        setVodResults(items);
+        setVodSearching(false);
+      });
+    }, VOD_SEARCH_DELAY_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [debouncedQuery, vodAllowed]);
+
+  const vodMovies = useMemo(() => vodResults.filter((item) => item.kind === "movie"), [vodResults]);
+  const vodShows = useMemo(() => vodResults.filter((item) => item.kind === "tv_show"), [vodResults]);
 
   // Search is a persistent tab. Explicitly reclaim a known key on every entry;
   // returning from Guide/player must never inherit a detached Android focus node.
@@ -150,16 +187,21 @@ function SearchScreenContent() {
 
   useEffect(() => {
     if (!focusResultsWhenReadyRef.current || !debouncedQuery.trim()) return;
-    if (!results.channels.length && !results.programs.length) return;
+    if (!results.channels.length && !results.programs.length && !vodResults.length) return;
     focusResultsWhenReadyRef.current = false;
     return requestNativeFocusWithRetry(firstResultRef.current, [0, 80, 180, 320, 520]);
-  }, [debouncedQuery, results.channels.length, results.programs.length]);
+  }, [debouncedQuery, results.channels.length, results.programs.length, vodResults.length]);
 
   const play = useCallback((channel: Channel) => {
     void Haptics.selectionAsync().catch(() => undefined);
     addRecent(channel);
     openFullscreenPlayer(router, channel.id);
   }, [addRecent, router]);
+
+  const openVodTitle = useCallback((item: VodRecentItem) => {
+    void Haptics.selectionAsync().catch(() => undefined);
+    router.replace({ pathname: "/vod", params: { section: vodTitleSection(item) } } as any);
+  }, [router]);
 
   const jumpToGuide = useCallback(
     (channel: Channel, opts?: { program?: Program; programStart?: string }) => {
@@ -228,7 +270,7 @@ function SearchScreenContent() {
             <View onFocus={() => { focusZoneRef.current = "header"; }}>
               <PurpleDrawerButton testID="search-open-drawer" />
             </View>
-            <GlassPageTitle page="Search" kicker="Find Channels & Programs" />
+            <GlassPageTitle page="Search" kicker={vodAllowed ? "Channels, Programs, Movies & Series" : "Channels & Programs"} />
           </View>
         </View>
 
@@ -399,7 +441,50 @@ function SearchScreenContent() {
                     </Pressable>
                   </FocusGuide>
                 ))}
-                {!results.channels.length && !results.programs.length ? (
+                {[
+                  { title: "Movies", items: vodMovies, icon: "film-outline" as const, label: "Movie" },
+                  { title: "Series", items: vodShows, icon: "tv-outline" as const, label: "Series" },
+                ].map((section, sectionIndex) => section.items.length ? (
+                  <React.Fragment key={section.title}>
+                    <Text style={styles.resultsTitle}>{section.title}</Text>
+                    {section.items.map((item, index) => (
+                      <FocusGuide key={`${item.kind}:${item.id}`} style={styles.resultBlock} trapFocusRight>
+                        <Pressable
+                          ref={(node) => {
+                            // First result overall: Movies come before Series.
+                            const first = !results.channels.length && !results.programs.length && index === 0 &&
+                              (sectionIndex === 0 || !vodMovies.length);
+                            if (first) firstResultRef.current = node;
+                          }}
+                          onFocus={noteResultsFocus}
+                          onPress={() => openVodTitle(item)}
+                          style={({ focused }: any) => [styles.resultRow, focused && styles.focused]}
+                          testID={`search-vod-${item.kind}-${item.id}`}
+                        >
+                          <View style={styles.vodPoster}>
+                            {item.image ? (
+                              <Image source={{ uri: item.image }} style={StyleSheet.absoluteFill} contentFit="cover" cachePolicy="memory-disk" priority="low" allowDownscaling />
+                            ) : (
+                              <Ionicons name={section.icon} size={16} color={tvColors.purpleSoft} />
+                            )}
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text numberOfLines={1} style={styles.resultName}>{item.title}</Text>
+                            <Text numberOfLines={1} style={styles.resultSub}>{[section.label, item.detail, "Video OnDemand"].filter(Boolean).join(" · ")}</Text>
+                          </View>
+                          <Ionicons name="chevron-forward" size={13} color={tvColors.purpleSoft} />
+                        </Pressable>
+                      </FocusGuide>
+                    ))}
+                  </React.Fragment>
+                ) : null)}
+                {vodSearching ? (
+                  <View style={styles.vodSearching}>
+                    <Ionicons name="film-outline" size={13} color={tvColors.purpleSoft} />
+                    <Text style={styles.resultSub}>Searching Movies & Series…</Text>
+                  </View>
+                ) : null}
+                {!results.channels.length && !results.programs.length && !vodResults.length && !vodSearching ? (
                   <View style={styles.noResults}>
                     <Ionicons name="search-outline" size={28} color={tvColors.purpleSoft} />
                     <Text style={styles.noResultsText}>No matches for “{debouncedQuery}”</Text>
@@ -457,6 +542,8 @@ const styles = StyleSheet.create({
   resultName: { flex: 1, color: "#fff", fontFamily: fonts.medium, fontSize: ph(9) },
   resultSub: { color: "#C9B5EE", fontFamily: fonts.regular, fontSize: ph(7.5), marginTop: 2 },
   noResults: { alignItems: "center", gap: 8, paddingTop: 45 },
+  vodPoster: { width: 26, height: 36, borderRadius: 5, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: "rgba(40,18,78,0.70)" },
+  vodSearching: { flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 8, paddingHorizontal: 4 },
   noResultsText: { color: tvColors.textMuted, fontFamily: fonts.medium, fontSize: ph(9) },
   focused: glassFocus,
 });

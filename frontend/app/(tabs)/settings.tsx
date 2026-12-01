@@ -3,6 +3,9 @@ import { useMultiviewPreferences, updateMultiviewPreferences } from "@/src/core/
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FocusedTabMount } from "@/src/components/FocusedTabMount";
+import { SettingsLock } from "@/src/components/SettingsLock";
+import { profilesNeedingPin, useSettingsOpen } from "@/src/core/profiles";
+import { goToTab } from "@/src/utils/goToTab";
 import { Alert, Share, DeviceEventEmitter, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View, Image
 } from "react-native";
 import { supportReport } from "@/src/core/supportReport";
@@ -101,6 +104,7 @@ type Section =
   | "health"
   | "channels"
   | "parental"
+  | "profiles"
   | "backup"
   | "invites"
   | "account"
@@ -125,6 +129,7 @@ const TILE_ART: Record<string, number> = {
   health: require("../../assets/glass/settings_notifications.png"),
   channels: require("../../assets/glass/nav_shows.png"),
   parental: require("../../assets/glass/settings_security.png"),
+  profiles: require("../../assets/glass/settings_account.png"),
   backup: require("../../assets/glass/settings_storage.png"),
   invites: require("../../assets/glass/genre_romance.png"),
   account: require("../../assets/glass/settings_account.png"),
@@ -164,6 +169,7 @@ const TILE_ABOUT: Record<string, string> = {
   "health": "Diagnostics, match counts and help.",
   "channels": "Sort, hide and number your channels.",
   "parental": "Lock groups with a PIN.",
+  "profiles": "Who watches: pictures, favorites and what each person can see.",
   "backup": "Save or restore all of your settings.",
   "invites": "Share access with invite codes.",
   "account": "Your subscription and devices.",
@@ -182,6 +188,7 @@ const TILES: Tile[] = [
   { id: "health", label: "Help & Health", icon: "pulse-outline" },
   { id: "channels", label: "Channels", icon: "list-circle-outline" },
   { id: "parental", label: "Parental", icon: "lock-closed-outline" },
+  { id: "profiles", label: "Profiles", icon: "people-circle-outline" },
   { id: "backup", label: "Backup & Restore", icon: "cloud-download-outline" },
   { id: "invites", label: "Invites", icon: "gift-outline" },
   { id: "account", label: "Account", icon: "person-outline" },
@@ -288,6 +295,8 @@ function SettingsScreenContent() {
   const [clearFavoritesArmed, setClearFavoritesArmed] = useState(false);
   const [codecCapabilities, setCodecCapabilities] = useState<DeviceCodecCapabilities | null>(null);
   const [pinDraft, setPinDraft] = useState("");
+  // Changing or clearing an existing PIN needs the current one.
+  const [currentPinDraft, setCurrentPinDraft] = useState("");
   const [focusedCustomizeId, setFocusedCustomizeId] = useState<string | null>(null);
   const [channelEditPage, setChannelEditPage] = useState(0);
   const clearFavoritesTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -447,6 +456,7 @@ function SettingsScreenContent() {
     setBackupStatus(null);
     setClearFavoritesArmed(false);
     if (id === "playlists") { router.push("/playlists" as any); return; }
+    if (id === "profiles") { router.push("/profiles" as any); return; }
     if (id === "epg") {
       router.push("/epg-sources" as any);
       return;
@@ -1087,6 +1097,21 @@ function SettingsScreenContent() {
                   PIN unlocks locked groups for this app session. Lock session again to re-require the PIN.
                 </Text>
                 <InfoRow label="PIN" value={parental.hasPin ? "Set" : "Not set"} />
+                {parental.hasPin ? (
+                  <View style={styles.pinInputRow}>
+                    <TextInput
+                      value={currentPinDraft}
+                      onChangeText={(value) => setCurrentPinDraft(value.replace(/\D/g, "").slice(0, 8))}
+                      placeholder="Current PIN"
+                      placeholderTextColor={tvColors.textMuted}
+                      keyboardType="number-pad"
+                      secureTextEntry
+                      maxLength={8}
+                      style={styles.pinInput}
+                      testID="settings-parental-current-pin"
+                    />
+                  </View>
+                ) : null}
                 <View style={styles.pinInputRow}>
                   <TextInput
                     value={pinDraft}
@@ -1105,12 +1130,17 @@ function SettingsScreenContent() {
                     label="Set PIN"
                     icon="key-outline"
                     onPress={() => {
+                      if (parental.hasPin && !parental.verifyPin(currentPinDraft)) {
+                        setBackupStatus("Type the current PIN first to change it.");
+                        return;
+                      }
                       if (pinDraft.replace(/\D/g, "").length < 4) {
                         setBackupStatus("PIN must be at least 4 digits.");
                         return;
                       }
                       parental.setPin(pinDraft);
                       setPinDraft("");
+                      setCurrentPinDraft("");
                       setBackupStatus("Parental PIN saved.");
                     }}
                   />
@@ -1118,8 +1148,19 @@ function SettingsScreenContent() {
                     label="Clear PIN"
                     icon="trash-outline"
                     onPress={() => {
+                      if (!parental.hasPin) return;
+                      if (!parental.verifyPin(currentPinDraft)) {
+                        setBackupStatus("Type the current PIN first to clear it.");
+                        return;
+                      }
+                      const needing = profilesNeedingPin();
+                      if (needing.length) {
+                        setBackupStatus(`The PIN is needed by ${needing.map((profile) => profile.name).join(", ")} (Kids or locked Settings). Change or delete those profiles first.`);
+                        return;
+                      }
                       parental.setPin(null);
                       setPinDraft("");
+                      setCurrentPinDraft("");
                       setBackupStatus("Parental PIN cleared.");
                     }}
                   />
@@ -1518,10 +1559,22 @@ const styles = StyleSheet.create({
   focused: { backgroundColor: "rgba(178,70,255,0.62)", borderColor: "#FFFFFF", borderWidth: 2, shadowColor: "#39E6FF", elevation: 0 },
 });
 
+/** Profiles that may not open Settings see the parent PIN pad first. */
+function SettingsGate() {
+  const open = useSettingsOpen();
+  const router = useRouter();
+  if (open) return <SettingsScreenContent />;
+  return (
+    <PurpleTvShell active="/settings">
+      <SettingsLock onCancel={() => goToTab(router, "/")}>{null}</SettingsLock>
+    </PurpleTvShell>
+  );
+}
+
 export default function SettingsScreen() {
   return (
     <FocusedTabMount>
-      <SettingsScreenContent />
+      <SettingsGate />
     </FocusedTabMount>
   );
 }

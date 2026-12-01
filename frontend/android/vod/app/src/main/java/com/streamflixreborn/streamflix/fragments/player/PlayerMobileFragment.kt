@@ -342,10 +342,15 @@ class PlayerMobileFragment : Fragment() {
                             binding.settings.setOnServerSelectedListener { server ->
                                 viewModel.sources.value.find { server.id == it.id }?.let { viewModel.selectSource(it) }
                             }
+                            // Next episode keeps its server; otherwise the source that played this title (or show) last.
                             val preferredServer = state.servers.firstOrNull {
                                 it.name.equals(args.preferredServerName, ignoreCase = true)
-                            }
-                            if (VodPreferences.chooseFirst || state.servers.isEmpty()) showSourcePicker()
+                            } ?: VodLastSource.preferred(viewModel.contentType, state.servers)
+                            // Sources on the title page asks for the full list before anything plays;
+                            // a source picked in its short list plays straight from the list.
+                            val askedForSources = com.streamflixreborn.streamflix.charm.VodSourceRequest.take() ||
+                                com.streamflixreborn.streamflix.charm.VodSourceRequest.chosenFor(viewModel.contentType) != null
+                            if (VodPreferences.chooseFirst || askedForSources || state.servers.isEmpty()) showSourcePicker()
                             else viewModel.getVideo(preferredServer ?: state.servers.first())
                         }
 
@@ -526,7 +531,11 @@ class PlayerMobileFragment : Fragment() {
     private var savedSourcePosition: Long? = null
     private fun showSourcePicker() {
         if (!isAdded || view == null) return
-        SourcePicker.show(this, viewModel, currentServer?.id) { viewModel.selectSource(it) }
+        // Closing the list before anything has played leaves an empty player:
+        // go back to the title page instead.
+        SourcePicker.show(this, viewModel, currentServer?.id, closed = {
+            if (currentServer == null && isAdded) findNavController().navigateUp()
+        }) { viewModel.selectSource(it) }
     }
 
     override fun onDestroyView() {

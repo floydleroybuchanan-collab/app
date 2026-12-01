@@ -10,8 +10,9 @@ import android.widget.TextView
 
 /** The last few things searched for, shown as glass chips while the search box is empty. */
 object VodSearchRecents {
-    private const val PREFS = "vod_search_recents"
-    private const val KEY = "queries"
+    const val PREFS = "vod_search_recents"
+    /** Each profile keeps its own list under KEY + its VodProfile suffix (Main: KEY). */
+    const val KEY = "queries"
     private const val MAX = 6
     private const val MAX_LETTERS = 40
     private const val SEPARATOR = "\n"
@@ -21,14 +22,14 @@ object VodSearchRecents {
     private fun View.px(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
 
     fun all(context: Context): List<String> =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "").orEmpty()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY + VodProfile.fileSuffix(), "").orEmpty()
             .split(SEPARATOR).filter { it.isNotBlank() }.take(MAX)
 
     fun add(context: Context, query: String) {
         val typed = query.trim().take(MAX_LETTERS).replace(SEPARATOR, " ")
         if (typed.length < 2) return
         val next = (listOf(typed) + all(context).filterNot { it.equals(typed, ignoreCase = true) }).take(MAX)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, next.joinToString(SEPARATOR)).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY + VodProfile.fileSuffix(), next.joinToString(SEPARATOR)).apply()
     }
 
     /** Glass background that glows while [watched] has focus. */

@@ -4,6 +4,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { PurpleTvShell, usePurpleTvDrawer } from "@/src/components/PurpleTvShell";
 import { stopAllPlaybackSessions } from "@/src/core/playbackSession";
 import { usePhoneUi } from "@/src/utils/tvLayout";
+import { useActiveProfile } from "@/src/core/profiles";
 import { requestNativeFocusWithRetry } from "@/src/utils/tvFocus";
 
 const NativeVod = requireNativeComponent<{ style?: any; startSection?: string; phone?: boolean }>("CharmVodSurface");
@@ -23,6 +24,7 @@ const VOD_TITLE_LINK = /^(movie|tv_show):[^\s]{1,300}$/;
  */
 export default function VideoOnDemandScreen() {
   const phoneUi = usePhoneUi();
+  const profile = useActiveProfile();
   // "pane", not "screen": React Navigation strips params.screen as a nested-route key.
   const { section, pane } = useLocalSearchParams<{ section?: string; pane?: string }>();
   const { closeDrawer, openDrawer, focusIconRail } = usePurpleTvDrawer();
@@ -111,7 +113,13 @@ export default function VideoOnDemandScreen() {
   return (
     <PurpleTvShell active="/vod" immersiveContent={immersive}>
       <View style={styles.page}>
-        {Platform.OS === "android" && !mountError ? (
+        {!profile.rules.vod ? (
+          // Video OnDemand is off on this profile: the native surface never mounts.
+          <View style={styles.errorBox} testID="vod-profile-off">
+            <Text style={styles.message}>Video OnDemand is turned off on {profile.name}&apos;s profile.</Text>
+            <Text style={styles.hint}>A parent can change this in Settings, Profiles.</Text>
+          </View>
+        ) : Platform.OS === "android" && !mountError ? (
           // Expo Tabs detach inactive screens, so the native view mounts on attach
           // and tears down on detach without waiting for another JS render.
           <NativeVod
@@ -148,6 +156,7 @@ const styles = StyleSheet.create({
   surface: { flex: 1, width: "100%", height: "100%" },
   errorBox: { flex: 1, justifyContent: "center", alignItems: "center", gap: 16, padding: 30 },
   message: { color: "#FFE7F5", fontSize: 17, textAlign: "center" },
+  hint: { color: "#CDB8EE", fontSize: 13, textAlign: "center" },
   button: { backgroundColor: "rgba(150,90,235,0.30)", borderWidth: 1, borderColor: "rgba(226,190,255,0.5)", paddingVertical: 14, paddingHorizontal: 22, borderRadius: 13 },
   buttonFocused: { backgroundColor: "rgba(178,70,255,0.62)", borderColor: "#fff", borderWidth: 2, shadowColor: "#D14DFF", elevation: 0 },
   buttonText: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },

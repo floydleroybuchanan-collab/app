@@ -1,4 +1,5 @@
 import { providerGroupDisabled } from "@/src/core/groupVisibility";
+import { withSettingsLock } from "@/src/components/SettingsLock";
 import { GlassIcon } from "@/src/components/GlassIcon";
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { providerGroupKey } from "@/src/core/playlistGuideMenu";
@@ -26,7 +27,7 @@ function cleanGroupName(raw: string): string {
   return String(raw || "").replace(/[\r\n\t]/g, " ").replace(/\s+/g, " ").trim().slice(0, 48);
 }
 
-export default function GroupSettingsScreen() {
+function GroupSettingsScreen() {
   const router = useRouter();
   const {playlistId} = useLocalSearchParams<{playlistId?:string}>();
   const { iconRailEntryTag } = useIconRailFocusBoundary();
@@ -329,3 +330,6 @@ const styles = StyleSheet.create({
   pager: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, marginVertical: 4 },
   disabled: { opacity: 0.35 },
 });
+
+// Locked on profiles that may not open Settings (parent PIN first).
+export default withSettingsLock(GroupSettingsScreen);

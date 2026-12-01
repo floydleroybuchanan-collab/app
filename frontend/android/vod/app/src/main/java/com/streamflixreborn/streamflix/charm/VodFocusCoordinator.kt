@@ -192,10 +192,13 @@ class VodFocusCoordinator(
 
         // LEFT travels normally across cards and glass buttons. Only after
         // crossing the very last focusable item does it enter the icon rail.
+        // A held Left carries straight on to the rail (it used to stop one
+        // short and need a second press). The rail never opens drawer 1 by
+        // itself, and a held key does not open it from there either.
         // BACK never uses this path and does not touch the icon rail.
         if (key == KeyEvent.KEYCODE_DPAD_LEFT) {
             if (inBar && binding.vodGlassActions.isFirstActionFocused(current)) {
-                return event.repeatCount > 0 || onHostRailFocus?.invoke() == true
+                return onHostRailFocus?.invoke() == true || event.repeatCount > 0
             }
             if (inContent && content != null) {
                 val next = current.focusSearch(View.FOCUS_LEFT)
@@ -203,7 +206,7 @@ class VodFocusCoordinator(
                 if (next == null || !VodFocusMemory.isWithin(content, next) || !sharesRow(current, next)) {
                     // A row still scrolling back has more items; a held key stops at the edge.
                     if (hasMoreToTheLeft(current, content)) return false
-                    return event.repeatCount > 0 || onHostRailFocus?.invoke() == true
+                    return onHostRailFocus?.invoke() == true || event.repeatCount > 0
                 }
             }
         }

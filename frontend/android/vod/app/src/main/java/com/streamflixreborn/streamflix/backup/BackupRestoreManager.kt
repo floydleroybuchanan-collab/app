@@ -337,9 +337,11 @@ class BackupRestoreManager(
     private fun addDatabaseFilesToZip(zip: ZipOutputStream, providerName: String) {
         val dbName = sanitizedDbName(providerName)
         listOf("", "-wal", "-shm").forEach { suffix ->
-            val file = context.getDatabasePath("$dbName.db$suffix")
+            // The current Charming MediaLab profile's files, saved under the plain provider name
+            // so the backup restores into whichever profile is current then.
+            val file = context.getDatabasePath(AppDatabase.databaseNameFor(providerName) + suffix)
             if (!file.exists()) return@forEach
-            zip.putNextEntry(ZipEntry("databases/${file.name}"))
+            zip.putNextEntry(ZipEntry("databases/$dbName.db$suffix"))
             file.inputStream().use { input -> input.copyTo(zip) }
             zip.closeEntry()
         }
@@ -349,9 +351,13 @@ class BackupRestoreManager(
         ZipInputStream(input).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
-                if (!entry.isDirectory && entry.name.startsWith("databases/")) {
-                    val fileName = entry.name.removePrefix("databases/")
-                    val target = context.getDatabasePath(fileName)
+                val fileName = entry.name.removePrefix("databases/")
+                // Only plain database file names: never a path, and restored into the current profile.
+                val parts = Regex("^([a-z0-9_]+)\\.db(-wal|-shm|-journal)?$").matchEntire(fileName)
+                if (!entry.isDirectory && entry.name.startsWith("databases/") && parts != null) {
+                    val profileName = parts.groupValues[1] +
+                        com.streamflixreborn.streamflix.charm.VodProfile.fileSuffix() + ".db" + parts.groupValues[2]
+                    val target = context.getDatabasePath(profileName)
                     target.parentFile?.mkdirs()
                     if (target.exists()) target.delete()
                     target.outputStream().use { output ->

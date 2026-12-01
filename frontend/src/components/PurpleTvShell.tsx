@@ -29,7 +29,9 @@ import { requestNativeFocusWithRetry } from "@/src/utils/tvFocus";
 import { useStore } from "@/src/store";
 import { evaluateDrawerBack } from "@/src/core/drawerNavigationPolicy";
 import { requestGuideGroupsOnEntry } from "@/src/core/guideEntryIntent";
-import { useAuth } from "@/src/auth/AuthContext";
+import { useActiveProfile } from "@/src/core/profiles";
+import { useProfileSwitcher } from "@/src/components/ProfileGate";
+import { ProfileAvatar } from "@/src/components/ProfileAvatar";
 import { isGuideScreenActive, isGuideSurfing } from "@/src/utils/guideSurfGate";
 import { useTvCalibration } from "@/src/tvCalibration";
 import { addTvKeyListener, prepareIconRailHide, resetRemoteContextIfOwned, setGuideNavigationActive, setRemoteContext } from "@/src/utils/tvRemote";
@@ -112,11 +114,24 @@ export const PURPLE_DRAWER_ANIMATION_MS = 180;
 // Native forwards only the first press of a held key, so this guards a double
 // event and nothing else; quick intentional presses must get through.
 const GUIDE_DRAWER_TRANSFER_GUARD_MS = 90;
-// Focus resting on the icon rail opens the labelled drawer after this long.
-const RAIL_AUTO_OPEN_MS = 420;
-// After the drawer hands focus back to the rail, the rail must not immediately
-// reopen it; this is long enough for the viewer to step away with Right.
-const RAIL_AUTO_OPEN_SUPPRESS_MS = 1400;
+// Most TVs overscan the picture a little, so the app's own left and right edges
+// were drawn just past the visible glass. Every TV page keeps this much clear
+// on each side (the Screen Fit calibration in Settings still adds or removes).
+// Full-screen video is never inset.
+export const TV_SIDE_SAFE_FRACTION = 0.02;
+
+/**
+ * The icon rail's ten destinations and Exit must fit the rail's own height. On
+ * a 1080p TV (540 dp tall) fixed 40 dp slots ran about 13 dp past the rail, so
+ * Settings was drawn over Exit. Each slot shrinks to what is there, 30-40 dp.
+ */
+export const RAIL_FIXED_HEIGHT = 74; // padding, border, crown
+export const RAIL_ITEM_GAP = 3;
+export function railSlotHeight(railHeight: number, itemCount: number): number {
+  const slots = itemCount + 1; // + Exit
+  const free = railHeight - RAIL_FIXED_HEIGHT - RAIL_ITEM_GAP * (itemCount - 1);
+  return Math.max(30, Math.min(40, Math.floor(free / slots)));
+}
 
 export type OpenDrawerOptions = {
   focusTop?: boolean;
@@ -298,7 +313,11 @@ export function PurpleTvShell({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { user } = useAuth();
+  // The drawer shows who is watching; pressing it opens "Who's watching?".
+  const profile = useActiveProfile();
+  const { openSwitcher } = useProfileSwitcher();
+  // Video OnDemand is left out of the menus on a profile that may not use it.
+  const navItems = useMemo(() => (profile.rules.vod ? NAV : NAV.filter((item) => item.route !== "/vod")), [profile.rules.vod]);
   const isFocused = useIsFocused();
   const railPreferences = useIconRailPreferences();
   const [railTimedOut, setRailTimedOut] = useState(false);
@@ -329,27 +348,32 @@ export function PurpleTvShell({
   // Guide uses its own channel-column → playlist-groups boundary. The compact
   // menu belongs beside its open groups drawer, not beside the Guide grid.
   const railAllowed = phone ? !bottomBar : railPreferences.ready && railPreferences.enabled && !railTimedOut;
-  const showIconRail = isFocused && railAllowed && !drawerOpen && !immersiveContent && (active !== "/guide" || Boolean(secondaryDrawer));
+  // On the Guide the rail is not shown beside the grid. It appears beside the
+  // playlist drawer, and on its own when Left steps out of drawer 1 onto it;
+  // it goes again once focus leaves it.
+  const [guideRailShown, setGuideRailShown] = useState(false);
+  const showIconRail = isFocused && railAllowed && !drawerOpen && !immersiveContent && (active !== "/guide" || Boolean(secondaryDrawer) || guideRailShown);
   const lastIconRailFocusRequestRef = useRef(iconRailFocusRequest);
   const { calibration } = useTvCalibration();
   const edges = useMemo(() => {
     const safe = getTvSafeInsets(width, height, deviceLayoutMode);
-    return combineTvEdgeInsets(safe, calibration);
-  }, [calibration, deviceLayoutMode, height, width]);
+    const side = !phone && !immersiveContent ? Math.round(width * TV_SIDE_SAFE_FRACTION) : 0;
+    return combineTvEdgeInsets({ ...safe, left: safe.left + side, right: safe.right + side }, calibration);
+  }, [calibration, deviceLayoutMode, height, immersiveContent, phone, width]);
   // The groups drawer takes a column of its own in the shell row, beside the
   // rail. The page is laid out in the width that is left, so opening the drawer
   // moves the preview, description and grid over rather than covering them.
   const railHeight = Math.max(240, height - edges.padding.top - edges.padding.bottom - 12);
+  const railSlot = railSlotHeight(railHeight, navItems.length);
+  const railArt = Math.min(28, railSlot - 10);
   const secondaryDrawerVisible = !phone && isFocused && !drawerOpen && !!secondaryDrawer;
 
 
   const navRefs = useRef(new Map<Route, unknown>());
   const iconRailRefs = useRef(new Map<Route, unknown>());
   const iconRailFocusOwnerRef = useRef<Route | "power" | null>(null);
-  const railAutoOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [railPressToken, setRailPressToken] = useState(0);
   const [railFocusedRoute, setRailFocusedRoute] = useState<Route | "power" | null>(null);
-  const suppressRailAutoOpenUntilRef = useRef(0);
   const shellRef = useRef<View | null>(null);
   const iconRailPublisher = useRef<object>({}).current;
   const [contentReturnTag, setContentReturnTag] = useState<number | undefined>();
@@ -496,7 +520,7 @@ export function PurpleTvShell({
   }, [showIconRail]);
 
   const railCanTakeFocusRef = useRef(false);
-  railCanTakeFocusRef.current = active !== "/guide" && railPreferences.ready && railPreferences.enabled && !railTimedOut && !immersiveContent;
+  railCanTakeFocusRef.current = railPreferences.ready && railPreferences.enabled && !immersiveContent;
 
   useEffect(() => {
     if (!isFocused || !drawerOpen) return;
@@ -504,12 +528,11 @@ export function PurpleTvShell({
     if (active === "/guide") setGuideNavigationActive(false);
     const handleEdge = (key: string) => {
       if (key === "LEFT") {
-        // The Guide has no rail here, and closing onto nothing would strand focus.
+        // With the rail turned off there is nothing to close onto.
         if (!railCanTakeFocusRef.current) return;
-        // The rail returns as soon as the drawer closes, so it can take focus.
-        // This is a deliberate exit from the drawer: hold off the rail's own
-        // auto-open, or the drawer would spring straight back.
-        suppressRailAutoOpenUntilRef.current = Date.now() + RAIL_AUTO_OPEN_SUPPRESS_MS;
+        // Drawer 1 closes and focus steps onto the rail (on the Guide too: the
+        // rail is shown there by itself for this). Left again reopens drawer 1.
+        if (active === "/guide") setGuideRailShown(true);
         closeDrawer({ force: true });
         requestAnimationFrame(() => focusIconRail());
         return;
@@ -657,8 +680,8 @@ export function PurpleTvShell({
         }
         return;
       }
-      const fromIndex = NAV.findIndex((item) => item.route === active);
-      const toIndex = NAV.findIndex((item) => item.route === route);
+      const fromIndex = navItems.findIndex((item) => item.route === active);
+      const toIndex = navItems.findIndex((item) => item.route === route);
       if (fromIndex >= 0 && toIndex >= 0 && fromIndex !== toIndex) requestRailTransfer(fromIndex, toIndex);
       if (route === "/guide") requestGuideGroupsOnEntry();
 
@@ -674,7 +697,7 @@ export function PurpleTvShell({
         }
       });
     },
-    [active, closeDrawer, pathname, requestRailTransfer, router],
+    [active, closeDrawer, navItems, pathname, requestRailTransfer, router],
   );
 
   useEffect(() => () => {
@@ -708,43 +731,36 @@ export function PurpleTvShell({
 
   const drawerTranslateX = drawerProgress.interpolate({ inputRange: [0, 1], outputRange: [-PURPLE_SIDEBAR_WIDTH, 0] });
 
-  // The icons alone do not tell a new viewer what each destination is, so
-  // arriving on the rail opens the labelled main drawer by itself. The short
-  // delay keeps a deliberate Right straight back into the page working, and the
-  // suppression window stops the drawer's own Left-to-rail exit from bouncing
-  // the drawer open again.
-  const cancelRailAutoOpen = useCallback(() => {
-    if (railAutoOpenTimerRef.current) clearTimeout(railAutoOpenTimerRef.current);
-    railAutoOpenTimerRef.current = null;
-  }, []);
-  useEffect(() => cancelRailAutoOpen, [cancelRailAutoOpen]);
-
+  // Arriving on the rail never opens drawer 1 by itself: Left once more on the
+  // rail, or OK on one of its icons, opens it.
   const claimIconRail = useCallback((owner: Route | "power") => {
     iconRailFocusOwnerRef.current = owner;
     setRemoteContext("icon_rail");
     if (active === "/guide") setGuideNavigationActive(false);
-    cancelRailAutoOpen();
-    if (Date.now() < suppressRailAutoOpenUntilRef.current) return;
-    railAutoOpenTimerRef.current = setTimeout(() => {
-      railAutoOpenTimerRef.current = null;
-      if (!iconRailFocusOwnerRef.current) return;
-      iconRailFocusOwnerRef.current = null;
-      resetRemoteContextIfOwned("icon_rail", "default");
-      onIconRailOpenMainDrawerRef.current?.();
-      openDrawer();
-    }, RAIL_AUTO_OPEN_MS);
-  }, [active, cancelRailAutoOpen, openDrawer]);
+  }, [active]);
 
   const releaseIconRail = useCallback((owner: Route | "power") => {
     // Moving between rail items can report the new focus before the old blur,
-    // so only the item that still owns the rail may cancel the pending open.
+    // so only the item that still owns the rail may release it.
     if (iconRailFocusOwnerRef.current !== owner) return;
-    cancelRailAutoOpen();
     iconRailFocusOwnerRef.current = null;
     if (resetRemoteContextIfOwned("icon_rail", active === "/guide" ? "guide" : "default") && active === "/guide") {
       setGuideNavigationActive(true);
     }
-  }, [active, cancelRailAutoOpen]);
+    // On the Guide the lone rail goes once focus has really left it.
+    if (active === "/guide") requestAnimationFrame(() => {
+      if (iconRailFocusOwnerRef.current === null) setGuideRailShown(false);
+    });
+  }, [active]);
+
+  /** OK on a rail icon opens drawer 1 on that destination's row. */
+  const openMainDrawerFromRail = useCallback((route: Route) => {
+    lastMainDrawerRoute = route;
+    iconRailFocusOwnerRef.current = null;
+    resetRemoteContextIfOwned("icon_rail", "default");
+    onIconRailOpenMainDrawerRef.current?.();
+    openDrawer({ force: true });
+  }, [openDrawer]);
 
   const renderNavItem = (item: NavItem) => {
     const selected = item.route === active;
@@ -915,7 +931,7 @@ export function PurpleTvShell({
                 contentContainerStyle={styles.navListContent}
                 showsVerticalScrollIndicator={false}
               >
-                {NAV.map(renderNavItem)}
+                {navItems.map(renderNavItem)}
               </ScrollView>
             </View>
           </View>
@@ -950,14 +966,19 @@ export function PurpleTvShell({
                 {exitHint ? "Hold Exit" : "Exit"}
               </Text>
             </Pressable>
-            {/* Who is signed in. Only in the labelled drawer: the icon rail has
-                no room for text and is meant to be glanceable. */}
-            {user?.username ? (
-              <View style={styles.signedInPill} testID="purple-nav-signed-in">
-                <View style={styles.onlineDot} />
-                <Text numberOfLines={1} style={styles.signedInName}>{user.username}</Text>
-              </View>
-            ) : null}
+            {/* Who is watching. Only in the labelled drawer: the icon rail has
+                no room for text and is meant to be glanceable. Press to switch. */}
+            <Pressable
+              focusable={drawerOpen}
+              onPress={() => { closeDrawer(); openSwitcher(); }}
+              accessibilityLabel={`Watching as ${profile.name}. Switch profile`}
+              style={({ focused }: any) => [styles.signedInPill, focused && styles.navRowFocused]}
+              testID="purple-nav-signed-in"
+            >
+              <ProfileAvatar avatar={profile.avatar} name={profile.name} size={18} />
+              <Text numberOfLines={1} style={styles.signedInName}>{profile.name}</Text>
+              <Ionicons name="swap-horizontal-outline" size={12} color={tvColors.textMuted} />
+            </Pressable>
           </View>
         </FocusGuide>
       </Animated.View>
@@ -981,7 +1002,7 @@ export function PurpleTvShell({
             <Image accessible={false} accessibilityLabel="Charming MediaLab" source={RAIL_CROWN} fadeDuration={0} resizeMode="contain" style={styles.iconRailCrown} />
           </View>
           <View style={styles.iconRailItems}>
-            {NAV.map((item) => {
+            {navItems.map((item) => {
               const selected = item.route === active;
               return (
                 <Pressable
@@ -996,9 +1017,10 @@ export function PurpleTvShell({
                   nextFocusRight={active === "/vod" ? undefined : contentReturnTag}
                   onFocus={() => { setRailFocusedRoute(item.route); claimIconRail(item.route); }}
                   onBlur={() => { setRailFocusedRoute((current) => current === item.route ? null : current); releaseIconRail(item.route); }}
-                  onPress={() => { setRailPressToken((value) => value + 1); navigate(item.route, "rail"); }}
+                  onPress={() => { setRailPressToken((value) => value + 1); openMainDrawerFromRail(item.route); }}
                   style={({ focused }: any) => [
                     styles.iconRailItem,
+                    { minHeight: railSlot, height: railSlot },
                     selected && styles.iconRailItemSelected,
                     focused && styles.iconRailItemFocused,
                   ]}
@@ -1008,14 +1030,14 @@ export function PurpleTvShell({
                     focused={railFocusedRoute === item.route}
                     active={selected}
                     pressToken={railPressToken}
-                    size={{ width: 42, height: 40 }}
+                    size={{ width: 42, height: railSlot }}
                   >
                     <RailIdle
                       kind={IDLE_FOR_ROUTE[item.route] ?? "none"}
                       running={showIconRail}
-                      size={{ width: 42, height: 40 }}
+                      size={{ width: 42, height: railSlot }}
                     >
-                      <NavArt source={item.art} size={28} />
+                      <NavArt source={item.art} size={railArt} />
                     </RailIdle>
                   </RailChip>
                   {item.route === "/" && isWatching ? <WatchingDot /> : null}
@@ -1032,17 +1054,17 @@ export function PurpleTvShell({
             onPress={promptHoldToExit}
             onLongPress={exit}
             delayLongPress={650}
-            style={({ focused }: any) => [styles.iconRailPower, focused && styles.iconRailItemFocused]}
+            style={({ focused }: any) => [styles.iconRailPower, { minHeight: railSlot, height: railSlot }, focused && styles.iconRailItemFocused]}
             testID="purple-icon-rail-power"
           >
-            <Ionicons name="power-outline" size={22} color={tvColors.textMuted} />
+            <Ionicons name="power-outline" size={Math.min(22, railSlot - 12)} color={tvColors.textMuted} />
           </Pressable>
           <RailEnergy
             fromIndex={railTransfer.from}
             toIndex={railTransfer.to}
             token={railTransfer.token}
             top={70}
-            step={43}
+            step={railSlot + RAIL_ITEM_GAP}
             width={PURPLE_ICON_RAIL_WIDTH}
           />
           <RailGlassOverlay width={PURPLE_ICON_RAIL_WIDTH} height={railHeight} running={showIconRail} />
@@ -1167,7 +1189,7 @@ const styles = StyleSheet.create({
     backgroundColor: "transparent",
     marginBottom: 4,
   },
-  iconRailItems: { flex: 1, minHeight: 0, alignItems: "center", gap: 3 },
+  iconRailItems: { flex: 1, minHeight: 0, alignItems: "center", gap: RAIL_ITEM_GAP },
   iconRailItem: {
     width: 42,
     minHeight: 40,

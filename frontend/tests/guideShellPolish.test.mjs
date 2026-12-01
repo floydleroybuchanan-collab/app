@@ -126,8 +126,8 @@ test("drawer shell boots closed with an icon rail outside the Guide grid", async
   assert.match(shell, /PURPLE_ICON_RAIL_WIDTH = 50/);
   assert.match(shell, /testID="purple-icon-rail"/);
   assert.match(shell, /showIconRail \? \(/);
-  assert.match(shell, /!drawerOpen && !immersiveContent && \(active !== "\/guide" \|\| Boolean\(secondaryDrawer\)\)/);
-  assert.match(shell, /navigate\(item\.route, "rail"\)/);
+  assert.match(shell, /!drawerOpen && !immersiveContent && \(active !== "\/guide" \|\| Boolean\(secondaryDrawer\) \|\| guideRailShown\)/);
+  assert.match(shell, /openMainDrawerFromRail\(item\.route\)/);
   assert.match(shell, /setRemoteContext\("icon_rail"\)/);
   assert.match(shell, /isGuideSurfing/);
   assert.match(shell, /focusable=\{drawerOpen\}/);

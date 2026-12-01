@@ -1,5 +1,6 @@
 import type { PlayerScaleMode } from "@/src/components/StreamPlayer";
 import { activeGroupChannels } from "@/src/core/groupVisibility";
+import { personalStorageKey as pk, useActiveProfile } from "@/src/core/profiles";
 import { applyDeviceLayoutChoice, currentDeviceLayoutMode } from "@/src/utils/tvRuntime";
 import { useGuideGroupTabPreferences } from "@/src/core/guideGroupTabPersistence";
 import { useGuideUiPreferences } from "@/src/core/guideUiPreferences";
@@ -102,7 +103,8 @@ const BOOTSTRAP_SETTING_KEYS = [
 
 /** Starts every cold-start read together so the channel load does not queue behind them. */
 function prefetchBootstrapSettings() {
-  const reads = new Map(BOOTSTRAP_SETTING_KEYS.map((key) => [key, storage.getItem<any>(key, null)]));
+  // Personal keys (favorites, recents, reminders) resolve to the active profile's own copy.
+  const reads = new Map(BOOTSTRAP_SETTING_KEYS.map((key) => pk(key)).map((key) => [key, storage.getItem<any>(key, null)]));
   return {
     async getItem<T>(key: string, fallback: T): Promise<T | null> {
       const value = await (reads.get(key) ?? storage.getItem<any>(key, null));
@@ -166,6 +168,8 @@ export type Store = {
   channels: Channel[];
   /** Management only: includes disabled groups so they can be re-enabled. */
   allChannels: Channel[];
+  /** Profile editor only (behind the parent PIN): every channel, whatever any profile hides. */
+  catalogChannels: Channel[];
   windowStart: string;
   windowEnd: string;
   loading: boolean;
@@ -479,44 +483,44 @@ export function GuideProvider({ children }: { children: React.ReactNode }) {
     void refreshSilentRef.current(true);
   }, []);
   const setFavoriteFolders = useCallback((folders: FavoriteFolder[]) => {
-    settingsTouchedRef.current.add(FAVORITE_FOLDERS_KEY);
+    settingsTouchedRef.current.add(pk(FAVORITE_FOLDERS_KEY));
     const next = sanitizeFavoriteFolders(folders);
     setFavoriteFoldersState(next);
-    storage.setItem(FAVORITE_FOLDERS_KEY, next);
+    storage.setItem(pk(FAVORITE_FOLDERS_KEY), next);
   }, []);
   const addFavoriteFolder = useCallback((name: string) => {
-    settingsTouchedRef.current.add(FAVORITE_FOLDERS_KEY);
+    settingsTouchedRef.current.add(pk(FAVORITE_FOLDERS_KEY));
     const folder = createFavoriteFolder(name, favoriteFolders);
     if (!folder) return null;
     const next = sanitizeFavoriteFolders([...favoriteFolders, folder]);
     setFavoriteFoldersState(next);
-    storage.setItem(FAVORITE_FOLDERS_KEY, next);
+    storage.setItem(pk(FAVORITE_FOLDERS_KEY), next);
     return folder;
   }, [favoriteFolders]);
   const toggleFavoriteFolderChannel = useCallback((folderId: string, channelId: string) => {
-    settingsTouchedRef.current.add(FAVORITE_FOLDERS_KEY);
+    settingsTouchedRef.current.add(pk(FAVORITE_FOLDERS_KEY));
     if (!folderId || !channelId) return;
     setFavoriteFoldersState((prev) => {
       const next = sanitizeFavoriteFolders(toggleChannelInFolder(prev, folderId, channelId));
-      storage.setItem(FAVORITE_FOLDERS_KEY, next);
+      storage.setItem(pk(FAVORITE_FOLDERS_KEY), next);
       return next;
     });
   }, []);
   const renameFavoriteFolderById = useCallback((folderId: string, name: string) => {
-    settingsTouchedRef.current.add(FAVORITE_FOLDERS_KEY);
+    settingsTouchedRef.current.add(pk(FAVORITE_FOLDERS_KEY));
     if (!folderId) return;
     setFavoriteFoldersState((prev) => {
       const next = sanitizeFavoriteFolders(renameFavoriteFolder(prev, folderId, name));
-      storage.setItem(FAVORITE_FOLDERS_KEY, next);
+      storage.setItem(pk(FAVORITE_FOLDERS_KEY), next);
       return next;
     });
   }, []);
   const removeFavoriteFolder = useCallback((id: string) => {
-    settingsTouchedRef.current.add(FAVORITE_FOLDERS_KEY);
+    settingsTouchedRef.current.add(pk(FAVORITE_FOLDERS_KEY));
     if (!id) return;
     setFavoriteFoldersState((prev) => {
       const next = prev.filter((folder) => folder.id !== id);
-      storage.setItem(FAVORITE_FOLDERS_KEY, next);
+      storage.setItem(pk(FAVORITE_FOLDERS_KEY), next);
       return next;
     });
   }, []);
@@ -568,7 +572,7 @@ export function GuideProvider({ children }: { children: React.ReactNode }) {
     favoritesPersistTimer.current = setTimeout(() => {
       const payload = favoritesPendingRef.current;
       favoritesPendingRef.current = null;
-      if (payload) void storage.setItem(FAV_KEY, payload);
+      if (payload) void storage.setItem(pk(FAV_KEY), payload);
     }, 450);
   }, []);
   const toggleFavorite = useCallback((id: string) => {
@@ -596,8 +600,8 @@ export function GuideProvider({ children }: { children: React.ReactNode }) {
       const payload = recentPendingRef.current;
       recentPendingRef.current = null;
       if (!payload) return;
-      void storage.setItem(RECENT_KEY, payload);
-      if (payload[0]) void storage.setItem(LAST_CHANNEL_KEY, payload[0]);
+      void storage.setItem(pk(RECENT_KEY), payload);
+      if (payload[0]) void storage.setItem(pk(LAST_CHANNEL_KEY), payload[0]);
     }, 450);
   }, []);
   const addRecent = useCallback((c: Channel) => {
@@ -643,7 +647,7 @@ export function GuideProvider({ children }: { children: React.ReactNode }) {
       ]) as Reminder[];
       setReminders((prev) => {
         const next = sanitizeReminders([...prev.filter((r) => r.key !== key), rem]) as Reminder[];
-        try { storage.setItem(REM_KEY, next); } catch {}
+        try { storage.setItem(pk(REM_KEY), next); } catch {}
         return next;
       });
       return true;
@@ -658,7 +662,7 @@ export function GuideProvider({ children }: { children: React.ReactNode }) {
       remindersRef.current = remindersRef.current.filter((r) => r.key !== key);
       setReminders((prev) => {
         const next = prev.filter((r) => r.key !== key);
-        try { storage.setItem(REM_KEY, next); } catch {}
+        try { storage.setItem(pk(REM_KEY), next); } catch {}
         return next;
       });
       if (rem?.notificationId) {
@@ -761,7 +765,7 @@ export function GuideProvider({ children }: { children: React.ReactNode }) {
       setFavorites((prev) => {
         const { ids } = remapStoredChannelIds(prev, nextChannels);
         if (ids.length === prev.length && ids.every((id, i) => id === prev[i])) return prev;
-        void storage.setItem(FAV_KEY, ids);
+        void storage.setItem(pk(FAV_KEY), ids);
         return ids;
       });
       setRecentIds((prev) => {
@@ -774,7 +778,7 @@ export function GuideProvider({ children }: { children: React.ReactNode }) {
         if (!prev) return prev;
         const { ids } = remapStoredChannelIds([prev], nextChannels);
         const next = ids[0] || prev;
-        if (next !== prev) void storage.setItem(LAST_CHANNEL_KEY, next);
+        if (next !== prev) void storage.setItem(pk(LAST_CHANNEL_KEY), next);
         return next;
       });
     } catch (e: any) {
@@ -900,16 +904,16 @@ export function GuideProvider({ children }: { children: React.ReactNode }) {
     let disposed = false;
     const bootstrapSettings = prefetchBootstrapSettings();
     void (async () => {
-      const rawFavorites = await bootstrapSettings.getItem<unknown>(FAV_KEY, []);
+      const rawFavorites = await bootstrapSettings.getItem<unknown>(pk(FAV_KEY), []);
       const cleanedFavorites = sanitizeFavoriteIds(rawFavorites);
       setFavorites(cleanedFavorites);
-      if (JSON.stringify(rawFavorites) !== JSON.stringify(cleanedFavorites)) void storage.setItem(FAV_KEY, cleanedFavorites);
-      const rawRecent = await bootstrapSettings.getItem<unknown>(RECENT_KEY, []);
+      if (JSON.stringify(rawFavorites) !== JSON.stringify(cleanedFavorites)) void storage.setItem(pk(FAV_KEY), cleanedFavorites);
+      const rawRecent = await bootstrapSettings.getItem<unknown>(pk(RECENT_KEY), []);
       const cleanedRecent = sanitizeRecentIds(rawRecent);
       setRecentIds(cleanedRecent);
-      if (JSON.stringify(rawRecent) !== JSON.stringify(cleanedRecent)) void storage.setItem(RECENT_KEY, cleanedRecent);
-      setLastChannelId(await bootstrapSettings.getItem<string | null>(LAST_CHANNEL_KEY, null));
-      setReminders(sanitizeReminders((await bootstrapSettings.getItem<Reminder[]>(REM_KEY, [])) || []) as Reminder[]);
+      if (JSON.stringify(rawRecent) !== JSON.stringify(cleanedRecent)) void storage.setItem(pk(RECENT_KEY), cleanedRecent);
+      setLastChannelId(await bootstrapSettings.getItem<string | null>(pk(LAST_CHANNEL_KEY), null));
+      setReminders(sanitizeReminders((await bootstrapSettings.getItem<Reminder[]>(pk(REM_KEY), [])) || []) as Reminder[]);
       const storedPointerMode = (await bootstrapSettings.getItem<boolean>(PMODE_KEY, false)) || false;
       if (!settingsTouchedRef.current.has(PMODE_KEY)) setPointerModeState(storedPointerMode);
       const storedGuideLayout = await bootstrapSettings.getItem<string | null>(GUIDE_LAYOUT_KEY, null);
@@ -976,9 +980,9 @@ export function GuideProvider({ children }: { children: React.ReactNode }) {
         setEpgManualRemapsState(manualRemaps);
         setManualEpgRemaps(manualRemaps);
       }
-      const foldersSeeded = (await bootstrapSettings.getItem<boolean>(FAVORITE_FOLDERS_SEEDED_KEY, false)) || false;
-      const storedFolders = sanitizeFavoriteFolders(await bootstrapSettings.getItem<FavoriteFolder[]>(FAVORITE_FOLDERS_KEY, []));
-      if (!settingsTouchedRef.current.has(FAVORITE_FOLDERS_KEY)) {
+      const foldersSeeded = (await bootstrapSettings.getItem<boolean>(pk(FAVORITE_FOLDERS_SEEDED_KEY), false)) || false;
+      const storedFolders = sanitizeFavoriteFolders(await bootstrapSettings.getItem<FavoriteFolder[]>(pk(FAVORITE_FOLDERS_KEY), []));
+      if (!settingsTouchedRef.current.has(pk(FAVORITE_FOLDERS_KEY))) {
         if (!foldersSeeded && !storedFolders.length) {
           const seeded: FavoriteFolder[] = [];
           for (const name of DEFAULT_FOLDER_PRESETS) {
@@ -987,11 +991,11 @@ export function GuideProvider({ children }: { children: React.ReactNode }) {
           }
           const next = sanitizeFavoriteFolders(seeded);
           setFavoriteFoldersState(next);
-          void storage.setItem(FAVORITE_FOLDERS_KEY, next);
-          void storage.setItem(FAVORITE_FOLDERS_SEEDED_KEY, true);
+          void storage.setItem(pk(FAVORITE_FOLDERS_KEY), next);
+          void storage.setItem(pk(FAVORITE_FOLDERS_SEEDED_KEY), true);
         } else {
           setFavoriteFoldersState(storedFolders);
-          if (!foldersSeeded) void storage.setItem(FAVORITE_FOLDERS_SEEDED_KEY, true);
+          if (!foldersSeeded) void storage.setItem(pk(FAVORITE_FOLDERS_SEEDED_KEY), true);
         }
       }
       const storedGuideWindowHours = readGuideWindowHours(
@@ -1057,12 +1061,12 @@ export function GuideProvider({ children }: { children: React.ReactNode }) {
     lastPatchRunwayIdsRef.current = [];
     lastKeepIdsRef.current = [];
     if (favoritesPersistTimer.current) clearTimeout(favoritesPersistTimer.current);
-    if (favoritesPendingRef.current) void storage.setItem(FAV_KEY, favoritesPendingRef.current);
+    if (favoritesPendingRef.current) void storage.setItem(pk(FAV_KEY), favoritesPendingRef.current);
     if (recentPersistTimer.current) clearTimeout(recentPersistTimer.current);
     if (recentPendingRef.current) {
       const payload = recentPendingRef.current;
-      void storage.setItem(RECENT_KEY, payload);
-      if (payload[0]) void storage.setItem(LAST_CHANNEL_KEY, payload[0]);
+      void storage.setItem(pk(RECENT_KEY), payload);
+      if (payload[0]) void storage.setItem(pk(LAST_CHANNEL_KEY), payload[0]);
     }
   }, []);
 
@@ -1093,7 +1097,11 @@ export function GuideProvider({ children }: { children: React.ReactNode }) {
 
   const groupVisibility = useGuideGroupTabPreferences();
   const legacyVisibility = useGuideUiPreferences();
-  const disabledGroups = useMemo(() => new Set([...groupVisibility.hidden,...legacyVisibility.hiddenGroups]), [groupVisibility.hidden,legacyVisibility.hiddenGroups]);
+  // Groups the active profile may not see are hidden everywhere (Guide, Channels, Search, players).
+  const profileHiddenGroups = useActiveProfile().rules.hiddenGroups;
+  const disabledGroups = useMemo(() => new Set([...groupVisibility.hidden,...legacyVisibility.hiddenGroups,...profileHiddenGroups]), [groupVisibility.hidden,legacyVisibility.hiddenGroups,profileHiddenGroups]);
+  // Management lists still show groups hidden in Settings, but never ones this profile may not see.
+  const manageableChannels = useMemo(() => profileHiddenGroups.length ? activeGroupChannels(channels,new Set(profileHiddenGroups)) : channels, [channels,profileHiddenGroups]);
   const visibleChannels = useMemo(() => groupVisibility.ready ? activeGroupChannels(channels,disabledGroups) : [], [channels,disabledGroups,groupVisibility.ready]);
   const visibleIds = useMemo(() => new Set(visibleChannels.map(c=>c.id)), [visibleChannels]);
   const visibleRecent = useMemo(() => recent.filter(c=>visibleIds.has(c.id)), [recent,visibleIds]);
@@ -1101,7 +1109,7 @@ export function GuideProvider({ children }: { children: React.ReactNode }) {
   const visibleChannelById = useCallback((id:string) => visibleIds.has(id) ? channelById(id) : undefined, [channelById,visibleIds]);
 
   const value: Store = useMemo(() => ({
-    channels: visibleChannels, allChannels: channels, windowStart, windowEnd, loading, refreshing, error, refresh, hardRefresh,
+    channels: visibleChannels, allChannels: manageableChannels, catalogChannels: channels, windowStart, windowEnd, loading, refreshing, error, refresh, hardRefresh,
     patchProgramsForChannelIds, retainGuideSlidingCache, releaseGuideSlidingCache,
     selectedDate, setSelectedDate, channelById: visibleChannelById,
     favorites, isFavorite, toggleFavorite, replaceFavorites,
@@ -1121,7 +1129,7 @@ export function GuideProvider({ children }: { children: React.ReactNode }) {
     guideWindowHours, setGuideWindowHours, clock24h, setClock24h,
     startScreen, setStartScreen, sleepTimerMinutes, setSleepTimerMinutes,
   }), [
-    visibleChannels,visibleRecent,visibleRecentIds,visibleChannelById,visibleIds,
+    visibleChannels,visibleRecent,visibleRecentIds,visibleChannelById,visibleIds,manageableChannels,
     channels, windowStart, windowEnd, loading, refreshing, error, refresh, hardRefresh,
     patchProgramsForChannelIds, retainGuideSlidingCache, releaseGuideSlidingCache,
     selectedDate, setSelectedDate,

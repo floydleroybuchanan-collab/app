@@ -4,8 +4,10 @@
 
     <PreferenceScreen android:key="screen_vod_sources" android:title="VOD Sources and Real-Debrid"
         android:summary="Sources, playback and Real-Debrid account" android:widgetLayout="@layout/preference_widget_chevron">
-        <SwitchPreferenceCompat android:key="vod_choose_first" android:title="Choose source before playing"
-            android:summary="When off, Quick Play starts a direct source automatically" app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat android:key="vod_choose_first" android:title="Watch Now opens Sources first"
+            android:summary="On: Watch Now shows the source list so you choose what plays. Off: the best source starts automatically" app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat android:key="vod_prepare_early" android:title="Get Watch Now ready early" android:defaultValue="true"
+            android:summary="While you rest on a movie page, the source Watch Now will play is looked up ahead of time so it starts faster" app:iconSpaceReserved="false" />
         <SwitchPreferenceCompat android:key="vod_debrid_search" android:title="Find Real-Debrid sources"
             android:summary="Find torrent sources and supported host links when you open Sources"
             app:iconSpaceReserved="false" />

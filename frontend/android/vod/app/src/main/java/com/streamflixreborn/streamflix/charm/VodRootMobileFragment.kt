@@ -114,7 +114,9 @@ class VodRootMobileFragment : Fragment() {
         if (controller.graph.id != R.id.nav_main_graph_phone) controller.setGraph(R.navigation.nav_main_graph_phone)
         navigation = controller
         // The phone graph starts at Home (VOD always has its provider), so there is nothing to navigate away from.
-        controller.addOnDestinationChangedListener { _, destination, _ ->
+        controller.addOnDestinationChangedListener { _, destination, args ->
+            // Locked VOD settings and hidden genres stay closed on this profile.
+            view?.let { VodProfile.guard(controller, destination, args, it) }
             onImmersiveChanged?.invoke(destination.id == R.id.player)
             // Pills on the main pages, a Back button on a title/genre/platform page, nothing over the player.
             val top = destination.id in TOP_LEVEL

@@ -23,6 +23,14 @@ import com.streamflixreborn.streamflix.models.TvShow
 import com.streamflixreborn.streamflix.models.Video
 import com.streamflixreborn.streamflix.utils.UserPreferences
 import com.streamflixreborn.streamflix.utils.format
+import com.streamflixreborn.streamflix.vod.RealDebrid
+import com.streamflixreborn.streamflix.vod.SourceDetails
+import com.streamflixreborn.streamflix.vod.SourceDiscovery
+import com.streamflixreborn.streamflix.vod.SourceOrder
+import com.streamflixreborn.streamflix.vod.VodLastSource
+import com.streamflixreborn.streamflix.vod.VodPreferences
+import com.streamflixreborn.streamflix.vod.VodPrefetch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -59,28 +67,23 @@ object VodTitlePanels {
         return card
     }
 
-    private fun row(card: LinearLayout, lead: String, label: String, trail: String, tag: String?, click: (View) -> Unit) {
-        val item = LinearLayout(card.context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isFocusable = true
-            isClickable = true
-            this.tag = tag
-            contentDescription = label
-            setPadding(px(9), 0, px(9), 0)
-            setOnClickListener(click)
-            setOnFocusChangeListener { view, focused ->
-                view.background = if (focused) VodGlass.surface(0xFFA82BF2.toInt(), px(9).toFloat(), px(1), true) else null
-                VodHomeShelf.liftCard(view, false)
-            }
+    /**
+     * A title the current profile may not see (its genres are hidden, or VOD is
+     * off): say so and leave the page. Its Watch button is disabled meanwhile.
+     */
+    private fun blocked(host: ViewGroup, key: String, title: String, genres: List<String>, watch: View): Boolean {
+        if (VodProfile.allowsTitle(genres)) return false
+        watch.isEnabled = false
+        val tag = "blocked:$key"
+        if (host.getTag(R.id.ll_movie_panels) == tag) return true
+        host.setTag(R.id.ll_movie_panels, tag)
+        host.removeAllViews()
+        host.visibility = View.GONE
+        host.post {
+            android.widget.Toast.makeText(host.context, "$title is not available on the ${VodProfile.rules.name} profile.", android.widget.Toast.LENGTH_LONG).show()
+            runCatching { host.findNavController().navigateUp() }
         }
-        fun text(value: String, size: Float) = TextView(card.context).apply {
-            text = value; textSize = size; setTextColor(Color.WHITE); maxLines = 1; ellipsize = TextUtils.TruncateAt.END
-        }
-        item.addView(text(lead, 13f), LinearLayout.LayoutParams(card.px(if (lead.length > 2) 62 else 24), -2))
-        item.addView(text(label, 13f), LinearLayout.LayoutParams(0, -2, 1f))
-        item.addView(text(trail, 12f))
-        card.addView(item, LinearLayout.LayoutParams(-1, card.px(30)).apply { topMargin = card.px(3) })
+        return true
     }
 
     private fun once(host: ViewGroup, key: String): Boolean {
@@ -91,26 +94,130 @@ object VodTitlePanels {
         return true
     }
 
+    private const val SHORT_LIST_MAX = 12
+    private const val SHORT_LIST_VISIBLE = 6
+    // Each Real-Debrid find drops in at the top of the short list one after another.
+    private const val DEBRID_REVEAL_MS = 140L
+    // How long the viewer rests on a movie page before Watch Now's source is looked up.
+    private const val PREPARE_AFTER_MS = 1_500L
+
+    private suspend fun <T> quietly(fallback: T, block: suspend () -> T): T =
+        try { block() } catch (e: CancellationException) { throw e } catch (_: Exception) { fallback }
+
+    private fun trailFor(server: Video.Server, index: Int, last: VodLastSource.Saved?): String {
+        val details = server.details
+        val quality = details?.height?.let { if (it == 2160) "4K" else "${it}p" }
+        val state = when (details?.availability) {
+            SourceDetails.Availability.READY -> "✓ Cloud"
+            SourceDetails.Availability.PREPARING -> "Preparing"
+            else -> null
+        }
+        return listOfNotNull(if (index == 0) "★ Best" else null, if (last?.matches(server) == true) "↺ Played last" else null,
+            state, if (details?.isDebrid == true) quality else null)
+            .joinToString(" · ")
+    }
+
+    /**
+     * The movie page's short source list: the provider's free sources, and with
+     * a Real-Debrid account the viewer's paid sources dropping in above them as
+     * they are found (each new one on top), then re-ordered once the cloud check
+     * says which are ready. Picking one plays it; Sources opens the full list.
+     */
     fun movie(host: ViewGroup, movie: Movie, watch: View) {
-        if (!once(host, "movie:" + movie.id)) return
+        val key = "movie:" + movie.id
+        if (blocked(host, key, movie.title, movie.genres.map { it.name }, watch)) return
+        if (!once(host, key)) return
         host.post {
             val owner = host.findViewTreeLifecycleOwner() ?: return@post
             owner.lifecycleScope.launch {
                 // Skip the source lookup for titles the viewer only passes through.
                 delay(700L)
                 val type = Video.Type.Movie(movie.id, movie.title, movie.released?.format("yyyy-MM-dd") ?: "", movie.poster ?: movie.banner ?: "", movie.imdbId)
-                val servers = withContext(Dispatchers.IO) {
-                    val provider = UserPreferences.currentProvider ?: return@withContext emptyList<Video.Server>()
-                    withTimeoutOrNull(8_000L) { runCatching { provider.getServers(movie.id, type) }.getOrNull() }.orEmpty()
+                val debridOn = RealDebrid.connected && VodPreferences.debridSearch &&
+                    movie.imdbId?.matches(Regex("tt[0-9]+")) == true
+                var direct: List<Video.Server> = emptyList()
+                var debrid: List<Video.Server> = emptyList()
+                var searching = debridOn
+                var lines: Lines? = null
+                var listView: RecyclerView? = null
+                var heading: TextView? = null
+                var focusedId: String? = null
+                val last = withContext(Dispatchers.IO) { VodLastSource.saved(type) }
+
+                fun pick(server: Video.Server) {
+                    VodSourceRequest.pending = false
+                    VodSourceRequest.choose(server, type)
+                    watch.performClick()
                 }
-                if (servers.isEmpty()) return@launch
-                val panel = card(host, "Sources (${servers.size})", R.drawable.vod_action_sources)
-                servers.take(5).forEachIndexed { index, server ->
-                    row(panel, if (index == 0) "◉" else "○", server.name, if (index == 0) "★ Best" else "", if (index == 0) FIRST_SOURCE else null) {
-                        VodSourceRequest.chosen = server.id
-                        VodSourceRequest.pending = true
-                        watch.performClick()
+
+                fun render() {
+                    // The page may already show another title in this same host.
+                    if (host.getTag(R.id.ll_movie_panels) != key) return
+                    if (direct.isEmpty() && debrid.isEmpty()) return
+                    if (lines == null) {
+                        val card = card(host, "Sources", R.drawable.vod_action_sources)
+                        heading = (card.getChildAt(0) as ViewGroup).getChildAt(1) as TextView
+                        lines = Lines()
+                        listView = list(card, lines!!, SHORT_LIST_VISIBLE)
                     }
+                    val rows = lines!!
+                    val view = listView!!
+                    val total = direct.size + debrid.size
+                    heading?.text = "Sources ($total)" + if (searching) " · Finding Real-Debrid…" else ""
+                    val shown = (debrid + direct).take(SHORT_LIST_MAX)
+                    val hadFocus = view.hasFocus()
+                    rows.submit(shown.mapIndexed { index, server ->
+                        Line(
+                            lead = if (server.details?.isDebrid == true) "RD" else if (index == 0) "◉" else "○",
+                            label = server.name,
+                            trail = trailFor(server, index, last),
+                            tag = if (index == 0) FIRST_SOURCE else null,
+                            onFocus = { focusedId = server.id },
+                        ) { pick(server) }
+                    })
+                    // Rows arriving above must not move the viewer off the source they are on.
+                    if (hadFocus) {
+                        val at = shown.indexOfFirst { it.id == focusedId }
+                        focusRow(view, if (at >= 0) at else 0)
+                    }
+                }
+
+                launch {
+                    direct = withContext(Dispatchers.IO) {
+                        val provider = UserPreferences.currentProvider ?: return@withContext emptyList<Video.Server>()
+                        withTimeoutOrNull(8_000L) { quietly(emptyList<Video.Server>()) { provider.getServers(movie.id, type) } }.orEmpty()
+                    }.filter { it.details?.isDebrid != true }
+                    render()
+                    // Look up the source Watch Now will play (the one that played last, else the
+                    // provider's first) once the viewer has rested here; picking another still works.
+                    if (VodPreferences.prepareEarly && !VodPreferences.chooseFirst) {
+                        val target = VodLastSource.preferred(type, direct) ?: direct.firstOrNull()
+                        if (target != null) {
+                            delay(PREPARE_AFTER_MS)
+                            if (host.getTag(R.id.ll_movie_panels) == key && host.isAttachedToWindow) VodPrefetch.start(type, target)
+                        }
+                    }
+                }
+                if (debridOn) launch {
+                    val found = withContext(Dispatchers.IO) {
+                        quietly(emptyList<Video.Server>()) { SourceOrder.debrid(SourceDiscovery.search(type)) }
+                    }
+                    // The best one ends on top: the visible block is revealed from
+                    // its last row up, each new find landing above the one before.
+                    val reveal = found.take(SHORT_LIST_MAX)
+                    for (start in reveal.indices.reversed()) {
+                        debrid = reveal.subList(start, reveal.size)
+                        render()
+                        delay(DEBRID_REVEAL_MS)
+                    }
+                    debrid = found
+                    render()
+                    val checked = withContext(Dispatchers.IO) {
+                        quietly(found) { SourceOrder.debrid(SourceDiscovery.verify(found, type)) }
+                    }
+                    searching = false
+                    debrid = checked
+                    render()
                 }
             }
         }
@@ -213,7 +320,7 @@ object VodTitlePanels {
     private const val KEPT_SEASONS = 3
 
     /** A list that scrolls inside its glass box and never grows past it. */
-    private fun list(card: LinearLayout, lines: Lines): RecyclerView {
+    private fun list(card: LinearLayout, lines: Lines, rows: Int = VISIBLE_ROWS): RecyclerView {
         val list = RecyclerView(card.context).apply {
             layoutManager = LinearLayoutManager(context)
             adapter = lines
@@ -224,7 +331,7 @@ object VodTitlePanels {
             isVerticalScrollBarEnabled = false
             setHasFixedSize(true)
         }
-        card.addView(list, LinearLayout.LayoutParams(-1, card.px(VISIBLE_ROWS * (ROW_DP + ROW_GAP_DP))).apply { topMargin = card.px(3) })
+        card.addView(list, LinearLayout.LayoutParams(-1, card.px(rows * (ROW_DP + ROW_GAP_DP))).apply { topMargin = card.px(3) })
         return list
     }
 
@@ -238,6 +345,7 @@ object VodTitlePanels {
      * scroll inside their boxes; resting on a season shows its episodes.
      */
     fun show(host: ViewGroup, show: TvShow, watch: View) {
+        if (blocked(host, "tv:" + show.id, show.title, show.genres.map { it.name }, watch)) return
         if (!once(host, "tv:" + show.id)) return
         val seasons = show.seasons
         if (seasons.isEmpty()) return

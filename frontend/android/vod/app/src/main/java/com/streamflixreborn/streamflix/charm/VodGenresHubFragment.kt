@@ -99,6 +99,8 @@ class VodGenresHubFragment : Fragment() {
                             .filterIsInstance<Genre>().toList()
                     }.getOrDefault(emptyList())
                 }.distinctBy { it.id }.take(120)
+                    // Genres hidden on the current profile are not offered.
+                    .filter { VodProfile.allowsGenre(it.name) }
             }
             val visible = body ?: return@launch
             visible.removeView(progress)

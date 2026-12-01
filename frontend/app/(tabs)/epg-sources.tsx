@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { withSettingsLock } from "@/src/components/SettingsLock";
 import { GlassIcon } from "@/src/components/GlassIcon";
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { FocusedTabMount } from "@/src/components/FocusedTabMount";
@@ -436,10 +437,13 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.55 }, focused: { backgroundColor: "rgba(178,70,255,0.62)", borderColor: "#FFFFFF", borderWidth: 2, shadowColor: "#39E6FF", elevation: 0 },
 });
 
-export default function EpgSourcesScreen() {
+function EpgSourcesScreen() {
   return (
     <FocusedTabMount>
       <EpgSourcesScreenContent />
     </FocusedTabMount>
   );
 }
+
+// Locked on profiles that may not open Settings (parent PIN first).
+export default withSettingsLock(EpgSourcesScreen);

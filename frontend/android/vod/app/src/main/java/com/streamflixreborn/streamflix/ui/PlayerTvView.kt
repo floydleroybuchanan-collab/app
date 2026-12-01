@@ -94,24 +94,10 @@ class PlayerTvView @JvmOverloads constructor(
         list.post { press() }
     }
 
-    override fun setPlayer(player: Player?) {
-        super.setPlayer(player)
-        if (player == null) {
-            com.streamflixreborn.streamflix.charm.VodSourceRequest.pending = false
-            com.streamflixreborn.streamflix.charm.VodSourceRequest.chosen = null
-            return
-        }
-        if (!com.streamflixreborn.streamflix.charm.VodSourceRequest.pending) return
-        player.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState != Player.STATE_READY) return
-                player.removeListener(this)
-                if (com.streamflixreborn.streamflix.charm.VodSourceRequest.take()) {
-                    findViewById<android.view.View>(R.id.btn_exo_sources)?.performClick()
-                }
-            }
-        })
-    }
+    // A Sources request from the title page is taken by the player fragment as
+    // soon as its sources load, before anything plays. It used to be handled
+    // here after playback had started, and was cleared whenever the player was
+    // set up (which happens first), so the request was lost.
 
     fun enterManualZoomMode() {
         player?.pause()

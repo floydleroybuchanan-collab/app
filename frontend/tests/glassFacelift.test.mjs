@@ -8,7 +8,7 @@ test("icon rail and drawer use the colorful glass icons, a gear for Settings and
   const shell = read("src/components/PurpleTvShell.tsx");
   assert.match(shell, /route: "\/settings", label: "Settings", art: require\("..\/..\/assets\/glass\/rail_settings_gear.png"\)/);
   assert.match(shell, /source=\{RAIL_CROWN\}/);
-  assert.match(shell, /<NavArt source=\{item.art\} size=\{28\} \/>/);
+  assert.match(shell, /<NavArt source=\{item.art\} size=\{railArt\} \/>/);
   assert.match(shell, /<NavArt source=\{item.art\} size=\{26\} \/>/);
   // The drawer has no logo at all any more, and decorations are never remote stops.
   assert.doesNotMatch(shell, /SmallBrand|kind="wordmark"|kind="rail"/);

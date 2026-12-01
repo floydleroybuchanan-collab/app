@@ -57,6 +57,17 @@ async function load(): Promise<Snapshot> {
   }
 }
 
+/** Loads the saved PIN; resolves true when one is set. */
+export async function loadParentalPin(): Promise<boolean> {
+  return !!(await load()).pin;
+}
+
+/** Re-locks every group unlocked this session (used when the profile changes). */
+export function lockParentalSession(): void {
+  sessionUnlocked.clear();
+  emit();
+}
+
 export function verifyParentalPin(candidate: string): boolean {
   return verifyParentalPinCore(candidate);
 }

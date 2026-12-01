@@ -65,6 +65,7 @@ class CharmVodSurfaceManager(private val reactContext: ReactApplicationContext) 
         private var mountFailureSent = false
         private var layoutPassPending = false
         private var zeroSizeLogged = false
+        private var lastHostRailRequestAt = 0L
         var startSection: String = "home"
             set(value) {
                 field = value
@@ -204,7 +205,12 @@ class CharmVodSurfaceManager(private val reactContext: ReactApplicationContext) 
                 // Prefer a direct native handoff. A React event is only a
                 // fallback when the rail was hidden by its idle timeout.
                 if (host.focusVodRailFromContent()) true else {
-                    emit("CharmVodFocusHostRail", "")
+                    // A held Left repeats this many times a second; ask once.
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastHostRailRequestAt >= 400L) {
+                        lastHostRailRequestAt = now
+                        emit("CharmVodFocusHostRail", "")
+                    }
                     true
                 }
             }

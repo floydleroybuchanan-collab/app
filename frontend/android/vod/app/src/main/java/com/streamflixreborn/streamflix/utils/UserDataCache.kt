@@ -55,9 +55,10 @@ object UserDataCache {
 
     private fun cacheKey(provider: Provider): String {
         val baseUrlKey = provider.baseUrl.trim().trimEnd('/')
+        // Each Charming MediaLab profile has its own cached rows; Main keeps the original name.
         return listOf(provider.name, baseUrlKey)
             .filter { it.isNotEmpty() }
-            .joinToString("__")
+            .joinToString("__") + com.streamflixreborn.streamflix.charm.VodProfile.fileSuffix()
     }
 
     private fun cacheFile(context: Context, cacheKey: String): File {

@@ -25,6 +25,7 @@ import { SignalIntro } from "@/src/components/SignalIntro";
 import { storage } from "@/src/utils/storage";
 import { AuthProvider } from "@/src/auth/AuthContext";
 import { AccountGate } from "@/src/components/AccountGate";
+import { ProfileGate, ProfilesPageOpener, profilesPageRequested } from "@/src/components/ProfileGate";
 import { DonationProvider } from "@/src/components/DonationDialog";
 
 const START_SCREEN_KEY = "gs_start_screen";
@@ -121,6 +122,8 @@ function StartScreenRedirect() {
 
   useEffect(() => {
     if (doneRef.current || !startupPreferencesReady || !startupPreference) return;
+    // "Manage profiles" on the profile picker opens the Profiles page instead.
+    if (profilesPageRequested()) { doneRef.current = true; return; }
     if (pathname && pathname !== "/" && pathname !== "/index") return;
 
     if (startupPreference === "guide") {
@@ -170,12 +173,14 @@ export default function RootLayout() {
           <AccountGate>
             <TvCalibrationProvider>
               <TvCalibrationFrame>
+                <ProfileGate>
                 <GuideProvider>
                   <PurpleTvDrawerProvider>
                     <NotificationRouter />
                     <SourceRefreshScheduler />
                     <ReminderCleanup />
                     <StartScreenRedirect />
+                    <ProfilesPageOpener />
                     <AppUpdateNotice />
                     <ErrorBoundary>
                       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "#070711" } }}>
@@ -194,6 +199,7 @@ export default function RootLayout() {
                     <StartupVersion4 />
                   </PurpleTvDrawerProvider>
                 </GuideProvider>
+                </ProfileGate>
               </TvCalibrationFrame>
             </TvCalibrationProvider>
           </AccountGate>

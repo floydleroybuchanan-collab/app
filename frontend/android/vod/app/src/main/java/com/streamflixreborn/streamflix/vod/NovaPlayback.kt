@@ -167,6 +167,8 @@ class NovaPlayback : DialogFragment(), SurfaceHolder.Callback {
                             duration = player.duration.toLong()
                             if (position > 0) player.seekTo(position.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                             if (desiredPlaying) player.start()
+                            // The source opened: Watch Now tries it first next time.
+                            model?.let { m -> server?.let { s -> VodLastSource.remember(m.contentType, s) } }
                             main.post { if (epoch == revision.get() && isAdded) status.text = "Nova · ${server?.details?.badges.orEmpty()}" }
                             tick(epoch)
                         }.onFailure { main.post { if (epoch == revision.get() && isAdded) status.text = "Nova could not start playback. Try Media3." } }

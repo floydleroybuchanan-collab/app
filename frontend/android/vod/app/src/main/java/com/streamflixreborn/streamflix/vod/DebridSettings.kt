@@ -34,6 +34,11 @@ object DebridSettings {
             isChecked = VodPreferences.chooseFirst
             setOnPreferenceChangeListener { _, value -> VodPreferences.chooseFirst = value as Boolean; true }
         }
+        fragment.findPreference<SwitchPreferenceCompat>("vod_prepare_early")?.apply {
+            isPersistent = false
+            isChecked = VodPreferences.prepareEarly
+            setOnPreferenceChangeListener { _, value -> VodPreferences.prepareEarly = value as Boolean; true }
+        }
         fragment.findPreference<SwitchPreferenceCompat>("vod_debrid_search")?.apply {
             isPersistent = false
             isChecked = VodPreferences.debridSearch

@@ -117,6 +117,8 @@ class VodRootFragment : Fragment() {
         }
 
         controller.addOnDestinationChangedListener { _, destination, args ->
+            // Locked VOD settings and hidden genres stay closed on this profile.
+            VodProfile.guard(controller, destination, args, b.root)
             onImmersiveChanged?.invoke(destination.id == R.id.player)
             if (destination.id == R.id.player) {
                 @Suppress("DEPRECATION")

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { withSettingsLock } from "@/src/components/SettingsLock";
 import { GlassIcon } from "@/src/components/GlassIcon";
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -35,7 +36,7 @@ function validHttpUrl(value: string): boolean {
   return /^https?:\/\/\S+$/i.test(value.trim());
 }
 
-export default function CustomEpgScreen() {
+function CustomEpgScreen() {
   const router = useRouter();
   const { iconRailEntryTag } = useIconRailFocusBoundary();
   const { channels } = useStore();
@@ -450,3 +451,6 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.35 },
   status: { color: tvColors.purpleSoft, fontFamily: fonts.medium, fontSize: ph(10.5), paddingHorizontal: 3 },
 });
+
+// Locked on profiles that may not open Settings (parent PIN first).
+export default withSettingsLock(CustomEpgScreen);

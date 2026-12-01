@@ -3,7 +3,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { FocusedTabMount } from "@/src/components/FocusedTabMount";
 import { findNodeHandle, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Image } from "expo-image";
-import { loadVodRecent, sameVodRecent, vodTitleSection, type VodRecentItem } from "@/src/core/vodRecent";
+import { loadVodContinue, loadVodRecent, sameVodRecent, vodTitleSection, type VodRecentItem } from "@/src/core/vodRecent";
+import { useActiveProfile } from "@/src/core/profiles";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
 import { LinearGradient } from "expo-linear-gradient";
@@ -99,7 +100,9 @@ const VodRecentCard = React.memo(function VodRecentCard({ item, onOpen }: { item
       </View>
       <Text numberOfLines={1} style={styles.channelName}>{item.title}</Text>
       <Text numberOfLines={1} style={styles.channelProgram}>
-        {item.progress > 0 && item.progress < 100 ? `Resume · ${item.progress}% watched` : "Open in Video OnDemand"}
+        {item.detail
+          ? `${item.detail} · ${item.progress}%`
+          : item.progress > 0 && item.progress < 100 ? `Resume · ${item.progress}% watched` : "Open in Video OnDemand"}
       </Text>
     </Pressable>
   );
@@ -232,15 +235,33 @@ function LiveTvHomeScreenContent() {
   // Recently watched VOD titles (read from VOD's own history each time Live TV
   // is shown; at most 10 small rows, nothing kept while Live TV is hidden).
   const [vodRecent, setVodRecent] = useState<VodRecentItem[]>([]);
+  // Movies and episodes stopped part way (one card per show, its latest episode).
+  const [vodContinue, setVodContinue] = useState<VodRecentItem[]>([]);
+  // No Video OnDemand rows (and no lookups) on a profile that may not use it.
+  const vodAllowed = useActiveProfile().rules.vod;
   useFocusEffect(
     useCallback(() => {
+      if (!vodAllowed) {
+        setVodRecent([]);
+        setVodContinue([]);
+        return;
+      }
       let alive = true;
       void loadVodRecent().then((items) => {
         if (alive) setVodRecent((current) => (sameVodRecent(current, items) ? current : items));
       });
+      void loadVodContinue().then((items) => {
+        if (alive) setVodContinue((current) => (sameVodRecent(current, items) ? current : items));
+      });
       return () => { alive = false; };
-    }, []),
+    }, [vodAllowed]),
   );
+  // A title already in Continue Watching is not repeated in Recently Watched.
+  const vodRecentOnly = useMemo(() => {
+    if (!vodContinue.length) return vodRecent;
+    const resuming = new Set(vodContinue.map((item) => `${item.kind}:${item.id}`));
+    return vodRecent.filter((item) => !resuming.has(`${item.kind}:${item.id}`));
+  }, [vodContinue, vodRecent]);
   const openVodTitle = useCallback((item: VodRecentItem) => {
     void Haptics.selectionAsync().catch(() => undefined);
     router.replace({ pathname: "/vod", params: { section: vodTitleSection(item) } } as any);
@@ -383,14 +404,28 @@ function LiveTvHomeScreenContent() {
           ))}
         </ScrollView>
 
-        {vodRecent.length ? (
+        {vodContinue.length ? (
+          <>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Continue Watching</Text>
+              <Text style={styles.sectionHint}>Movies and episodes you stopped part way</Text>
+            </View>
+            <ScrollView horizontal style={styles.rowScroll} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.recentRow}>
+              {vodContinue.map((item) => (
+                <VodRecentCard key={`continue:${item.kind}:${item.id}`} item={item} onOpen={openVodTitle} />
+              ))}
+            </ScrollView>
+          </>
+        ) : null}
+
+        {vodRecentOnly.length ? (
           <>
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitle}>Recently Watched On Demand</Text>
               <Text style={styles.sectionHint}>Movies and shows from Video OnDemand</Text>
             </View>
             <ScrollView horizontal style={styles.rowScroll} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.recentRow}>
-              {vodRecent.map((item) => (
+              {vodRecentOnly.map((item) => (
                 <VodRecentCard key={`${item.kind}:${item.id}`} item={item} onOpen={openVodTitle} />
               ))}
             </ScrollView>

@@ -10,7 +10,9 @@ const prefix='app/src/main/java/com/streamflixreborn/streamflix/';
 const allowed=new Set(['models/Video.kt','fragments/player/PlayerMobileFragment.kt',
   'fragments/player/PlayerTvFragment.kt','fragments/player/PlayerViewModel.kt',
   'fragments/player/settings/PlayerSettingsMobileView.kt','fragments/player/settings/PlayerSettingsTvView.kt',
-  'extractors/Extractor.kt','extractors/GenericPackedSourceExtractor.kt','providers/TmdbProvider.kt'].map(name=>prefix+name));
+  'extractors/Extractor.kt','extractors/GenericPackedSourceExtractor.kt','providers/TmdbProvider.kt',
+  // 2700: one database file per Charming MediaLab profile (Main keeps the original name).
+  'database/AppDatabase.kt'].map(name=>prefix+name));
 for (const [name,entry] of Object.entries(reviewed)) {
   if (!allowed.has(name) || entry.upstream !== hashes[name] || !/^[a-f0-9]{64}$/.test(entry.sha256) || !entry.reason)
     throw new Error(`Invalid reviewed VOD change: ${name}`);

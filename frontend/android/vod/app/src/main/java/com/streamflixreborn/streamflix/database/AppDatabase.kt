@@ -54,8 +54,9 @@ abstract class AppDatabase : RoomDatabase() {
                 .trim('_') // Rimuove underscore iniziale/finale
         }
 
+        // Charming MediaLab profiles: Main keeps "<provider>.db"; other profiles get their own file.
         fun databaseNameFor(providerName: String): String =
-            "${sanitizeProviderName(providerName)}.db"
+            "${sanitizeProviderName(providerName)}${com.streamflixreborn.streamflix.charm.VodProfile.fileSuffix()}.db"
 
         fun setup(context: Context) {
             if (UserPreferences.currentProvider == null) return
@@ -65,15 +66,17 @@ abstract class AppDatabase : RoomDatabase() {
 
         fun getInstance(context: Context): AppDatabase {
             val providerName = UserPreferences.currentProvider?.name
-                ?: currentProviderName
+                ?: currentProviderName?.substringBefore(PROFILE_SEPARATOR)
                 ?: throw IllegalStateException("Current provider is not set")
+            // One open database per provider and profile.
+            val instanceKey = providerName + PROFILE_SEPARATOR + com.streamflixreborn.streamflix.charm.VodProfile.id
 
-            return INSTANCE?.takeIf { currentProviderName == providerName } ?: synchronized(this) {
-                INSTANCE?.takeIf { currentProviderName == providerName } ?: run {
+            return INSTANCE?.takeIf { currentProviderName == instanceKey } ?: synchronized(this) {
+                INSTANCE?.takeIf { currentProviderName == instanceKey } ?: run {
                     INSTANCE?.close()
                     buildDatabase(providerName, context).also { instance ->
                         INSTANCE = instance
-                        currentProviderName = providerName
+                        currentProviderName = instanceKey
                     }
                 }
             }
@@ -92,12 +95,13 @@ abstract class AppDatabase : RoomDatabase() {
             return buildDatabase(providerName, context)
         }
 
+        private const val PROFILE_SEPARATOR = "#profile:"
+
         private fun buildDatabase(providerName: String, context: Context): AppDatabase {
-            val sanitizedName = sanitizeProviderName(providerName)
             return Room.databaseBuilder(
                 context = context.applicationContext,
                 klass = AppDatabase::class.java,
-                name = "$sanitizedName.db"
+                name = databaseNameFor(providerName)
             )
                 .allowMainThreadQueries()
                 .addMigrations(MIGRATION_1_2)

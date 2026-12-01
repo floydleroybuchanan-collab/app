@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { withSettingsLock } from "@/src/components/SettingsLock";
 import { GlassIcon } from "@/src/components/GlassIcon";
 import { GlassBackdrop } from "@/src/components/GlassBackdrop";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -25,7 +26,7 @@ const PAGE = 50;
 const REFRESH_VALUES: CustomEpgSourceRecord["refreshHours"][] = [0, 2, 4, 6, 12, 24];
 type XmltvRow = { id: string; name: string };
 
-export default function EpgSourceScreen() {
+function EpgSourceScreen() {
   const router = useRouter();
   const { iconRailEntryTag } = useIconRailFocusBoundary();
   const params = useLocalSearchParams<{ sourceId?: string; create?: string }>();
@@ -209,3 +210,6 @@ export default function EpgSourceScreen() {
 function Row({ label, value, onPress, selected = false }: { label: string; value: string; onPress: () => void; selected?: boolean }) { return <Pressable onPress={onPress} style={({ focused }: any) => [styles.row, selected && styles.selected, focused && styles.focused]}><Text numberOfLines={1} style={styles.rowText}>{label}</Text><Text numberOfLines={1} style={styles.value}>{value}</Text></Pressable>; }
 function Button({ label, onPress, disabled = false }: { label: string; onPress: () => void; disabled?: boolean }) { return <Pressable disabled={disabled} onPress={onPress} style={({ focused }: any) => [styles.button, disabled && styles.disabled, focused && styles.focused]}><GlassIcon name={label} /><Text style={styles.text}>{label}</Text></Pressable>; }
 const styles = StyleSheet.create({ page:{flex:1,backgroundColor:"transparent",padding:18},scrollWrap:{flex:1},header:{flexDirection:"row",justifyContent:"space-between",alignItems:"center",marginBottom:12},title:{color:tvColors.text,fontFamily:fonts.bold,fontSize:22},content:{gap:12,paddingBottom:50},card:{backgroundColor:glass.panel,borderWidth:1,borderColor:glass.edge,borderRadius:16,padding:12,gap:7},cardTitle:{color:tvColors.text,fontFamily:fonts.bold,fontSize:14},help:{color:tvColors.textMuted,fontFamily:fonts.regular,fontSize:10,lineHeight:15},input:{minHeight:40,borderRadius:12,borderWidth:1,borderColor:glass.buttonEdge,backgroundColor:glass.button,color:tvColors.text,paddingHorizontal:10,fontFamily:fonts.regular,fontSize:10.5},row:{minHeight:42,paddingHorizontal:10,borderRadius:radius.sm,borderWidth:1,borderColor:"transparent",flexDirection:"row",alignItems:"center",gap:10},rowText:{color:tvColors.text,fontFamily:fonts.medium,fontSize:10.5,flex:1},value:{color:tvColors.purpleSoft,fontFamily:fonts.medium,fontSize:9.5,maxWidth:250},selected:{backgroundColor:"rgba(205,70,255,0.46)",borderColor:"#F09BFF",borderWidth:2,shadowColor:"#E04DFF",elevation:14},focused:{backgroundColor:"rgba(178,70,255,0.62)",borderColor:"#FFFFFF",borderWidth:2,shadowColor:"#39E6FF",elevation:20},actions:{flexDirection:"row",flexWrap:"wrap",gap:7},button:{flexDirection:"row",gap:6,minHeight:36,paddingHorizontal:12,alignItems:"center",justifyContent:"center",borderRadius:12,borderWidth:1,borderColor:glass.buttonEdge,backgroundColor:glass.button},text:{color:"#fff",fontFamily:fonts.medium,fontSize:9.5},disabled:{opacity:0.35},status:{color:tvColors.purpleSoft,fontFamily:fonts.medium,fontSize:10.5} });
+
+// Locked on profiles that may not open Settings (parent PIN first).
+export default withSettingsLock(EpgSourceScreen);

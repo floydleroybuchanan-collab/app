@@ -67,6 +67,8 @@ class PlayerViewModel(
             hdr = when (video.colorInfo?.colorTransfer) { androidx.media3.common.C.COLOR_TRANSFER_ST2084 -> "HDR (PQ)"; androidx.media3.common.C.COLOR_TRANSFER_HLG -> "HLG"; else -> null },
             audio = audio, detected = true)
         _sources.update { rows -> rows.map { if (it.id == server.id) it.copy(details = details) else it } }
+        // The source opened: Watch Now tries it first next time for this title or show.
+        VodLastSource.remember(contentType, server)
     }
 
     fun discoverDebrid() {
@@ -87,11 +89,21 @@ class PlayerViewModel(
             try {
                 val hosts = try { DebridHosts.sources(_sources.value) } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { emptyList() }
-                if (epoch == generation && accountRevision == RealDebrid.sessionRevision)
-                    _sources.update { rows -> (rows + hosts).distinctBy { it.id } }
-                val added = SourceDiscovery.debrid(type)
-                if (epoch == generation && accountRevision == RealDebrid.sessionRevision) {
-                    _sources.update { rows -> (rows + added.sortedBy { DeviceCompatibility.rank(it.details) }).distinctBy { it.id } }
+                fun current() = epoch == generation && accountRevision == RealDebrid.sessionRevision
+                // Real-Debrid rows always sit above the free sources (SourceOrder).
+                if (current()) _sources.update { rows -> SourceOrder.all(rows + hosts) }
+                // Shown as soon as they are found; the slower cloud check follows.
+                val found = SourceDiscovery.search(type)
+                if (current() && found.isNotEmpty()) {
+                    _sources.update { rows -> SourceOrder.all(rows + found) }
+                    if (found.any { it.details?.cloudTorrentId != null }) sourceStatus.value = "Checking your Real-Debrid cloud…"
+                }
+                val added = SourceDiscovery.verify(found, type)
+                if (current()) {
+                    // Only rows the check changed: tracks reported by playback meanwhile stay.
+                    val checked = found.zip(added).filter { (before, after) -> before.details != after.details }
+                        .associate { (_, after) -> after.id to after }
+                    _sources.update { rows -> SourceOrder.all(rows.map { checked[it.id] ?: it }) }
                     sourceStatus.value = if (added.isEmpty() && hosts.isEmpty()) "No matching Real-Debrid sources" else ""
                 }
             } catch (e: CancellationException) { throw e }
@@ -223,7 +235,9 @@ class PlayerViewModel(
             val video = when (server.details?.kind) {
                 SourceDetails.Kind.REAL_DEBRID -> RealDebrid.resolve(server, contentType)
                 SourceDetails.Kind.REAL_DEBRID_HOST -> RealDebrid.resolveHost(server)
-                else -> UserPreferences.currentProvider!!.getVideo(server)
+                // A movie page may already have looked this source up (Get Watch Now ready early).
+                else -> VodPrefetch.prepared(contentType, server)
+                    ?: UserPreferences.currentProvider!!.getVideo(server)
             }
             coroutineContext.ensureActive()
             if (video.source.isEmpty()) throw Exception("No source found")
@@ -255,7 +269,7 @@ class PlayerViewModel(
                         try {
                             val added = DebridHosts.sources(listOf(server.copy(src = original)))
                             if (epoch == generation && account == RealDebrid.sessionRevision && RealDebrid.connected && VodPreferences.debridSearch)
-                                _sources.update { rows -> (rows + added).distinctBy { it.id } }
+                                _sources.update { rows -> SourceOrder.all(rows + added) }
                         } catch (e: CancellationException) { throw e }
                         catch (_: Exception) { /* Host suggestions must never interrupt playback. */ }
                     }

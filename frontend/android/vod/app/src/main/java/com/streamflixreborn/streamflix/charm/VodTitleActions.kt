@@ -9,11 +9,47 @@ import androidx.leanback.widget.BaseGridView
 import androidx.navigation.findNavController
 import com.streamflixreborn.streamflix.R
 
-/** A press of Sources asks the next player to open its source list once it is ready. */
+/**
+ * A press of Sources asks the next player to open its full source list before
+ * anything plays (the player takes it when its sources are loaded).
+ */
 object VodSourceRequest {
-    var pending = false
-    /** A source picked on the title page, applied once the player has its list. */
-    var chosen: String? = null
+    // A request belongs to the press that made it. If no player opened for it
+    // (a provider prompt was dismissed, say), it must not surface on a later,
+    // unrelated play, so both expire.
+    private const val LIFETIME_MS = 30_000L
+    private fun now() = android.os.SystemClock.elapsedRealtime()
+
+    private var pendingAt = 0L
+    var pending: Boolean
+        get() = pendingAt != 0L && now() - pendingAt < LIFETIME_MS
+        set(value) { pendingAt = if (value) now() else 0L }
+
+    private var chosenAt = 0L
+    private var chosenServer: com.streamflixreborn.streamflix.models.Video.Server? = null
+    private var chosenContent: String? = null
+
+    fun idOf(type: com.streamflixreborn.streamflix.models.Video.Type): String = when (type) {
+        is com.streamflixreborn.streamflix.models.Video.Type.Movie -> "movie:" + type.id
+        is com.streamflixreborn.streamflix.models.Video.Type.Episode -> "episode:" + type.id
+    }
+
+    /** A source picked on the title page; the player for that title plays it instead of opening the list. */
+    fun choose(server: com.streamflixreborn.streamflix.models.Video.Server, content: com.streamflixreborn.streamflix.models.Video.Type) {
+        chosenServer = server
+        chosenContent = idOf(content)
+        chosenAt = now()
+    }
+
+    /** The picked source, only for the title it was picked on and only while fresh. */
+    fun chosenFor(content: com.streamflixreborn.streamflix.models.Video.Type): com.streamflixreborn.streamflix.models.Video.Server? =
+        chosenServer?.takeIf { now() - chosenAt < LIFETIME_MS && chosenContent == idOf(content) }
+
+    fun takeChosen(content: com.streamflixreborn.streamflix.models.Video.Type): com.streamflixreborn.streamflix.models.Video.Server? =
+        chosenFor(content).also { clearChosen() }
+
+    fun clearChosen() { chosenServer = null; chosenContent = null; chosenAt = 0L }
+
     fun take(): Boolean = pending.also { pending = false }
 }
 
@@ -88,12 +124,14 @@ object VodTitleActions {
         fun label() { myList.text = if (isFavorite()) "In My List" else "My List" }
         label()
         sources.setOnClickListener {
-            if (panels.findViewWithTag<View>(VodTitlePanels.FIRST_SOURCE)?.requestFocus() == true) return@setOnClickListener
+            // Sources opens the full source list (the player shows it before
+            // anything plays). The short list below stays reachable with Down.
             // A series with nothing queued to watch has no Watch action; offer its episodes instead.
             if (watch.visibility != View.VISIBLE) {
                 panels.findViewWithTag<View>(VodTitlePanels.FIRST_EPISODE)?.requestFocus()
                 return@setOnClickListener
             }
+            VodSourceRequest.clearChosen()
             VodSourceRequest.pending = true
             watch.performClick()
         }

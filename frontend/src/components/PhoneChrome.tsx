@@ -1,4 +1,5 @@
 import React from "react";
+import { useActiveProfile } from "@/src/core/profiles";
 import { Animated, Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
@@ -34,6 +35,12 @@ export const PHONE_TABS: { route: PhoneRoute; label: string; art: number }[] = [
   { route: "/channels", label: "Channels", art: ART.channels },
   { route: "/vod", label: "On Demand", art: ART.vod },
 ];
+
+/** The phone tabs this profile may use (no On Demand when Video OnDemand is off for it). */
+function usePhoneTabs() {
+  const vod = useActiveProfile().rules.vod;
+  return vod ? PHONE_TABS : PHONE_TABS.filter((tab) => tab.route !== "/vod");
+}
 
 export type PhoneMoreTarget =
   | "/favorites" | "/reminders" | "/search" | "/movies" | "/series"
@@ -94,10 +101,11 @@ export function PhoneBottomBar({
   onNavigate: (route: PhoneRoute) => void;
   onMore: () => void;
 }) {
+  const tabs = usePhoneTabs();
   return (
     <View style={styles.barWrap} testID="purple-phone-bar">
       <GlassFill style={styles.bar}>
-        {PHONE_TABS.map((tab) => {
+        {tabs.map((tab) => {
           // The Guide now lives inside Channels (Cards | Guide), so Channels stays lit on the timeline Guide too.
           const selected = !moreOpen && (tab.route === active || (tab.route === "/channels" && active === "/guide"));
           return (
@@ -147,8 +155,9 @@ export function PhoneSideRail({
   onNavigate: (route: PhoneRoute) => void;
   onMore: () => void;
 }) {
+  const tabs = usePhoneTabs();
   const items = [
-    ...PHONE_TABS.map((tab) => ({ key: tab.route, label: tab.label, art: tab.art, on: !moreOpen && tab.route === active, press: () => onNavigate(tab.route) })),
+    ...tabs.map((tab) => ({ key: tab.route, label: tab.label, art: tab.art, on: !moreOpen && tab.route === active, press: () => onNavigate(tab.route) })),
     { key: "more", label: "More", art: ART.more, on: moreOpen, press: onMore },
   ];
   // About 5% of the width (60 to 76 dp), as slim as in the approved sideways design.

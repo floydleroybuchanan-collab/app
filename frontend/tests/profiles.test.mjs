@@ -1,0 +1,81 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile, stat } from "node:fs/promises";
+
+const text = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
+const vod = "android/vod/app/src/main/java/com/streamflixreborn/streamflix/";
+
+test("Main keeps the original storage keys; other profiles get their own copy", async () => {
+  const core = await text("src/core/profiles.ts");
+  assert.match(core, /if \(!PERSONAL\.has\(key\) \|\| profileId === MAIN_PROFILE_ID\) return key;\s*return `\$\{key\}::profile:\$\{profileId\}`;/);
+  for (const key of ["gs_favorites", "gs_recent", "gs_last_channel", "gs_reminders", "gs_favorite_folders", "gs_favorite_folders_seeded"])
+    assert.match(core, new RegExp(`"${key}",`));
+  assert.match(core, /export const MAX_PROFILES = 5;/);
+  const store = await text("src/store.tsx");
+  // Every personal read and write goes through the active profile's key.
+  assert.doesNotMatch(store.slice(store.indexOf("export function GuideProvider(")), /[^(]\b(FAV_KEY|RECENT_KEY|LAST_CHANNEL_KEY|REM_KEY|FAVORITE_FOLDERS_KEY|FAVORITE_FOLDERS_SEEDED_KEY)\b(?!\))/);
+  assert.match(store, /BOOTSTRAP_SETTING_KEYS\.map\(\(key\) => pk\(key\)\)/);
+  // Hidden groups apply through the same filter as Settings' hidden groups.
+  assert.match(store, /\.\.\.legacyVisibility\.hiddenGroups,\.\.\.profileHiddenGroups\]/);
+});
+
+test("switching profile stops playback and remounts the app on the new profile", async () => {
+  const gate = await text("src/components/ProfileGate.tsx");
+  assert.match(gate, /await stopAllPlaybackSessions\("user-stop"\)/);
+  assert.match(gate, /<React\.Fragment key=\{mountKey\}>\{children\}<\/React\.Fragment>/);
+  // Leaving a Kids profile, even after a restart, needs the parent PIN.
+  assert.match(gate, /if \(hasPin && current\.kids && profile\.id !== current\.id\)/);
+  const layout = await text("app/_layout.tsx");
+  assert.ok(layout.indexOf("<ProfileGate>") < layout.indexOf("<GuideProvider>"));
+  const core = await text("src/core/profiles.ts");
+  assert.match(core, /settingsUnlocked = false;[\s\S]{0,120}lockParentalSession\(\);/);
+});
+
+test("VOD keeps one database per profile, Main unchanged", async () => {
+  const db = await text(vod + "database/AppDatabase.kt");
+  assert.match(db, /"\$\{sanitizeProviderName\(providerName\)\}\$\{com\.streamflixreborn\.streamflix\.charm\.VodProfile\.fileSuffix\(\)\}\.db"/);
+  assert.match(db, /val instanceKey = providerName \+ PROFILE_SEPARATOR \+ com\.streamflixreborn\.streamflix\.charm\.VodProfile\.id/);
+  const profile = await text(vod + "charm/VodProfile.kt");
+  assert.match(profile, /fun fileSuffix\(profile: String = id\): String = if \(profile == MAIN\) "" else "__p_\$profile"/);
+  const backup = await text(vod + "backup/BackupRestoreManager.kt");
+  // Restores only plain database names, into the current profile.
+  assert.match(backup, /Regex\("\^\(\[a-z0-9_\]\+\)\\\\\.db\(-wal\|-shm\|-journal\)\?\$"\)/);
+});
+
+test("profile rules are enforced in VOD and in the app", async () => {
+  const panels = await text(vod + "charm/VodTitlePanels.kt");
+  assert.match(panels, /if \(blocked\(host, key, movie\.title, movie\.genres\.map \{ it\.name \}, watch\)\) return/);
+  assert.match(panels, /if \(blocked\(host, "tv:" \+ show\.id, show\.title, show\.genres\.map \{ it\.name \}, watch\)\) return/);
+  for (const root of ["charm/VodRootFragment.kt", "charm/VodRootMobileFragment.kt"])
+    assert.match(await text(vod + root), /VodProfile\.guard\(controller, destination, args,/);
+  const hub = await text(vod + "charm/VodGenresHubFragment.kt");
+  assert.match(hub, /\.filter \{ VodProfile\.allowsGenre\(it\.name\) \}/);
+  const vodPage = await text("app/(tabs)/vod.tsx");
+  assert.match(vodPage, /!profile\.rules\.vod \?/);
+  for (const page of ["app/group-settings.tsx", "app/(tabs)/epg-sources.tsx", "app/epg-source.tsx", "app/epg-custom.tsx"])
+    assert.match(await text(page), /export default withSettingsLock\(/, page);
+  const settings = await text("app/(tabs)/settings.tsx");
+  assert.match(settings, /if \(parental\.hasPin && !parental\.verifyPin\(currentPinDraft\)\)/);
+  assert.match(settings, /const needing = profilesNeedingPin\(\);/);
+});
+
+test("the drawer shows the active profile and opens the switcher", async () => {
+  const shell = await text("src/components/PurpleTvShell.tsx");
+  assert.match(shell, /onPress=\{\(\) => \{ closeDrawer\(\); openSwitcher\(\); \}\}/);
+  assert.match(shell, /<Text numberOfLines=\{1\} style=\{styles\.signedInName\}>\{profile\.name\}<\/Text>/);
+  assert.doesNotMatch(shell, /user\.username/);
+});
+
+test("16 built-in pictures and device photos kept under 100 KB", async () => {
+  for (const group of ["man", "woman", "boy", "girl"])
+    for (let n = 1; n <= 4; n += 1) {
+      const file = await stat(new URL(`../assets/avatars/${group}_${n}.png`, import.meta.url));
+      assert.ok(file.size > 0 && file.size < 40 * 1024, `${group}_${n}.png`);
+    }
+  const module = await text("android/app/src/main/java/com/charmiptv/app/CharmProfileModule.kt");
+  assert.match(module, /const val MAX_OUTPUT_BYTES = 100 \* 1024/);
+  assert.match(module, /const val MAX_SOURCE_BYTES = 20L \* 1024 \* 1024/);
+  assert.match(module, /BitmapFactory\.Options\(\)\.apply \{ inSampleSize = sample \}/);
+  const pkg = await text("android/app/src/main/java/com/charmiptv/app/CharmVodPackage.kt");
+  assert.match(pkg, /CharmProfileModule\(context\)/);
+});

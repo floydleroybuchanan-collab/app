@@ -40,7 +40,8 @@ test("new folder names reuse the first free number", async () => {
 test("Live TV lists recently watched VOD titles and opens them in VOD", () => {
   const home = read("app/(tabs)/index.tsx");
   assert.match(home, /Recently Watched On Demand/);
-  assert.match(home, /useFocusEffect\([\s\S]{0,120}loadVodRecent\(\)/);
+  // Read on focus; skipped on a profile without Video OnDemand.
+  assert.match(home, /useFocusEffect\([\s\S]{0,260}loadVodRecent\(\)/);
   // expo-image (cached memory+disk, GPU-decoded), not the plain RN Image that re-downloaded
   // and re-decoded these posters uncached on every Home mount.
   assert.match(home, /import \{ Image \} from "expo-image";/);

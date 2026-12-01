@@ -25,11 +25,16 @@ import kotlinx.coroutines.launch
 
 /** One selection starts resolution. The list follows the actual app window, including split screen. */
 object SourcePicker {
-    fun show(fragment: Fragment, model: PlayerViewModel, currentId: String?, selected: (Video.Server) -> Unit) {
+    /**
+     * [closed] runs when the viewer closes the list without choosing (Close or
+     * Back), never when a source is chosen or the screen is left.
+     */
+    fun show(fragment: Fragment, model: PlayerViewModel, currentId: String?, closed: (() -> Unit)? = null, selected: (Video.Server) -> Unit) {
         if (!fragment.isAdded || fragment.isRemoving) return
-        com.streamflixreborn.streamflix.charm.VodSourceRequest.chosen?.let { wanted ->
-            com.streamflixreborn.streamflix.charm.VodSourceRequest.chosen = null
-            model.sources.value.firstOrNull { it.id == wanted }?.let { selected(it); return }
+        // A source picked on the title page plays straight away. It is carried
+        // whole: a Real-Debrid row is not in this player's list until searched.
+        com.streamflixreborn.streamflix.charm.VodSourceRequest.takeChosen(model.contentType)?.let { wanted ->
+            (model.sources.value.firstOrNull { it.id == wanted.id } ?: wanted).let { selected(it); return }
         }
         val context = fragment.requireContext()
         val density = context.resources.displayMetrics.density
@@ -69,6 +74,8 @@ object SourcePicker {
         root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(footer)
         var allRows = model.sources.value
+        // The source that played this title (or show) last is marked so it is easy to find again.
+        val last = VodLastSource.saved(model.contentType)
         var kind = 0
         var resolution = 0
         var readyOnly = false
@@ -114,17 +121,22 @@ object SourcePicker {
                 }
                 (item.getChildAt(1) as TextView).text = listOfNotNull(
                     details?.badges?.takeIf { it.isNotBlank() }, DeviceCompatibility.badge(details),
-                    if (position == 0) "★ Best" else null, if (row.id == currentId) "Currently playing" else null).joinToString("  ·  ")
+                    if (position == 0) "★ Best" else null, if (last?.matches(row) == true) "↺ Played last" else null,
+                    if (row.id == currentId) "Currently playing" else null).joinToString("  ·  ")
                 return item
             }
         }
         list.adapter = adapter
+        // Until the viewer moves in the list, the cursor stays on the top row, so
+        // Real-Debrid sources arriving above the free ones are seen, not scrolled
+        // off. Once they have moved, the row they are on is kept.
+        var followTop = true
         fun updateRows() {
             val focusedId = rows.getOrNull(list.selectedItemPosition)?.id
             rows = filtered()
             adapter.notifyDataSetChanged()
             val at = rows.indexOfFirst { it.id == focusedId }
-            if (rows.isNotEmpty()) list.setSelection(if (at >= 0) at else 0)
+            if (rows.isNotEmpty()) list.setSelection(if (!followTop && at >= 0) at else 0)
             footer.text = "${rows.size} of ${allRows.size} sources · Hold OK / long press for full details. Ready means verified in your cloud, not guaranteed device compatibility."
         }
         fun filterButton(label: String, change: (Button) -> Unit) = Button(context).apply {
@@ -144,11 +156,26 @@ object SourcePicker {
         val detailButton = Button(context).apply { text="Details for selected source"; textSize=16f; isAllCaps=false; setOnClickListener { showDetails(list.selectedItemPosition.coerceAtLeast(0)) } }
         root.addView(detailButton)
         val dialog = AlertDialog.Builder(context).setView(root).setNegativeButton("Close", null).create()
+        var picked = false
+        var leaving = false
         list.setOnItemClickListener { _, _, index, _ ->
             val server = rows.getOrNull(index) ?: return@setOnItemClickListener
+            picked = true
             dialog.dismiss()
             selected(server)
         }
+        // Moving in the list (remote or touch) ends following the top row.
+        list.setOnKeyListener { _, code, event ->
+            if (event.action == android.view.KeyEvent.ACTION_DOWN &&
+                (code == android.view.KeyEvent.KEYCODE_DPAD_UP || code == android.view.KeyEvent.KEYCODE_DPAD_DOWN)) followTop = false
+            false
+        }
+        list.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: android.widget.AbsListView?, state: Int) {
+                if (state == android.widget.AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL) followTop = false
+            }
+            override fun onScroll(view: android.widget.AbsListView?, first: Int, visible: Int, total: Int) = Unit
+        })
         val job = fragment.lifecycleScope.launch {
             model.sources.collect {
                 allRows = it
@@ -174,7 +201,7 @@ object SourcePicker {
         }
         val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitWindow() }
         val observer = object : DefaultLifecycleObserver {
-            override fun onStop(owner: LifecycleOwner) { dialog.dismiss() }
+            override fun onStop(owner: LifecycleOwner) { leaving = true; dialog.dismiss() }
         }
         fragment.lifecycle.addObserver(observer)
         dialog.setOnDismissListener {
@@ -182,6 +209,7 @@ object SourcePicker {
             job.cancel(); statusJob.cancel()
             fragment.lifecycle.removeObserver(observer)
             activityDecor.removeOnLayoutChangeListener(layoutListener)
+            if (!picked && !leaving && fragment.isAdded) closed?.invoke()
         }
         dialog.show()
         dialog.window?.apply {
@@ -192,7 +220,8 @@ object SourcePicker {
         activityDecor.addOnLayoutChangeListener(layoutListener)
         list.requestFocus()
         val active = rows.indexOfFirst { it.id == currentId }
-        if (active >= 0) list.setSelection(active)
+        // Opened during playback: stay on the source that is playing.
+        if (active >= 0) { followTop = false; list.setSelection(active) }
         model.discoverDebrid()
     }
     private fun TextView.isAccessibilityHeadingCompat() {

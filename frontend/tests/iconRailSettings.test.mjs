@@ -56,21 +56,21 @@ test("rail timeout waits for a safe native page focus handoff and preserves Guid
   assert.match(activity, /if \(!within\(focus, rail\)\) return true/);
   assert.match(activity, /return focusContentFromRail\(root, rail, focus\)/);
   assert.match(activity, /emitRemoteEvent\("CharmIconRailReveal", root.id.toString\(\)\)/);
-  assert.match(activity, /if \(guidePage != null\) emitRemoteEvent\("CharmGuideGroupsRequestOpen"/);
+  assert.match(activity, /if \(guidePage != null\) \{\s*if \(event\.repeatCount == 0\) emitRemoteEvent\("CharmGuideGroupsRequestOpen"/);
 });
 
 test("all Settings tiles resolve to a focus-owned section or a reviewed independent route", () => {
   const settings = read("app/(tabs)/settings.tsx");
   const tiles = settings.match(/const TILES: Tile\[\] = \[([\s\S]*?)\n\];/)?.[1] || "";
   const sections = Array.from(tiles.matchAll(/id: "([^"]+)"/g), match => match[1]);
-  assert.equal(sections.length, 15);
+  assert.equal(sections.length, 16);
   for (const section of sections) {
-    if (section === "epg" || section === "playlists") continue;
+    if (section === "epg" || section === "playlists" || section === "profiles") continue;
     assert.ok(settings.includes(`section === "${section}"`), `${section} must have an in-page destination`);
   }
   assert.match(settings, /tileEntryFocus.preferredFocus && index === 0/);
   assert.match(settings, /detailEntryFocus.preferredFocus/);
-  const routes = ["app/playlists.tsx", "app/(tabs)/epg-sources.tsx", "app/epg-source.tsx", "app/epg-custom.tsx", "app/group-settings.tsx"];
+  const routes = ["app/playlists.tsx", "app/(tabs)/epg-sources.tsx", "app/epg-source.tsx", "app/epg-custom.tsx", "app/group-settings.tsx", "app/profiles.tsx"];
   for (const route of routes) {
     const body = read(route);
     assert.match(body, /<PurpleTvShell active="\/settings"/, route);

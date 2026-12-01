@@ -40,6 +40,7 @@ class MainActivity : ReactActivity() {
   private var emittedLongPressKeyCode = -1
   private var shellBoundaryKeyDown = -1
   private var lastShellInteractionAt = 0L
+  private var lastRailRevealAt = 0L
   private fun testId(view: View): String =
     view.getTag(com.facebook.react.R.id.react_test_id) as? String ?: ""
 
@@ -71,7 +72,8 @@ class MainActivity : ReactActivity() {
   }
 
   private fun focusContentFromRail(root: View, rail: View?, focus: View): Boolean {
-    val page = findTagged(root, "phase9-guide-groups-drawer") ?: findTagged(root, "purple-tv-page") ?: return false
+    val page = findTagged(root, "phase9-guide-groups-drawer") ?: findTagged(root, "purple-tv-page")
+      ?: findTagged(root, "purple-tv-guide-page") ?: return false
     val next = focus.focusSearch(View.FOCUS_RIGHT)
     fun usable(view: View?): Boolean = view != null && view !== page && visible(view) &&
       view.isEnabled && view.isFocusable && within(view, page) && (rail == null || !within(view, rail)) &&
@@ -247,10 +249,20 @@ class MainActivity : ReactActivity() {
       val page = guidePage ?: findTagged(root, "purple-tv-page") ?: return false
       if (!within(focus, page)) return false
       if (hasLeftNeighborInRow(focus, page)) return focusLeftNeighborInRow(focus, page)
-      if (event.repeatCount == 0) {
-        if (guidePage != null) emitRemoteEvent("CharmGuideGroupsRequestOpen", "")
-        else emitRemoteEvent("CharmIconRailReveal", root.id.toString())
+      if (guidePage != null) {
+        if (event.repeatCount == 0) emitRemoteEvent("CharmGuideGroupsRequestOpen", "")
+      } else if (now - lastRailRevealAt >= 400L) {
+        // A held Left carries straight on to the rail, so a repeat may reveal it too.
+        lastRailRevealAt = now
+        emitRemoteEvent("CharmIconRailReveal", root.id.toString())
       }
+      return true
+    }
+    val groupsDrawer = findTagged(root, "phase9-guide-groups-drawer")
+    if (key == android.view.KeyEvent.KEYCODE_DPAD_LEFT && event.repeatCount > 0 &&
+        groupsDrawer != null && within(focus, groupsDrawer)) {
+      // Holding Left from the Guide stops in the playlist drawer. Android's own
+      // search would otherwise carry on onto the rail beside it.
       return true
     }
     val onRail = within(focus, rail)
@@ -568,6 +580,19 @@ class MainActivity : ReactActivity() {
       emittedLongPressKeyCode = -1
     }
 
+    // A held Left never runs on through a drawer or off the rail: each of those
+    // steps (playlist drawer -> drawer 1 -> rail -> drawer 1) is its own press.
+    if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount > 0 &&
+        event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT && !TvRemoteModule.pointerActive) {
+      val holder = when (TvRemoteModule.remoteContext) {
+        "guide_groups" -> "phase9-guide-groups-drawer"
+        "main_drawer" -> "purple-main-drawer"
+        "icon_rail" -> "purple-icon-rail"
+        else -> null
+      }
+      // Only while focus really is there: a stale owner must never stop a page.
+      if (holder != null && hasTaggedAncestor(currentFocus, holder)) return true
+    }
     // Phase 9 remote ownership. Drawers own only their boundary transitions;
     // Up/Down/OK remain native focus events inside the active drawer.
     if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0 && !TvRemoteModule.pointerActive) {
