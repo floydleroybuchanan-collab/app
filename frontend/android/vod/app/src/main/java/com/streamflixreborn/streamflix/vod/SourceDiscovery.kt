@@ -30,7 +30,7 @@ object SourceDiscovery {
         }
     }
 
-    private fun fetch(path: String): List<Found> {
+    private suspend fun fetch(path: String): List<Found> {
         synchronized(searchCache) {
             searchCache[path]?.let { (at, rows) ->
                 if (System.currentTimeMillis() - at < SEARCH_TTL_MS) return rows
