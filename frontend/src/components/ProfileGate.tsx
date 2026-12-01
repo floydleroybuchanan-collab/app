@@ -4,7 +4,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
 import { useAuth } from "@/src/auth/AuthContext";
 import { stopAllPlaybackSessions } from "@/src/core/playbackSession";
-import { loadParentalPin, parentalPinLength, useParentalPin, verifyParentalPin } from "@/src/core/parentalPin";
+import { loadParentalPin, useParentalPin } from "@/src/core/parentalPin";
 import {
   activateProfile,
   getActiveProfile,
@@ -14,7 +14,7 @@ import {
   type Profile,
 } from "@/src/core/profiles";
 import { ProfileAvatar } from "@/src/components/ProfileAvatar";
-import { PinPad } from "@/src/components/PinPad";
+import { ParentPinPrompt } from "@/src/components/ParentPinPrompt";
 import { fonts, glass, glassFocus, tvColors, ph } from "@/src/theme";
 
 type Phase = "loading" | "choosing" | "ready";
@@ -164,18 +164,13 @@ function WhoIsWatching({ fromApp, onEnter }: { fromApp: boolean; onEnter: (id: s
       <LinearGradient colors={["#2A0E5C", "#0B0420"]} style={StyleSheet.absoluteFill} />
       {pinFor ? (
         <View style={styles.center}>
-          <PinPad
+          <ParentPinPrompt
             title={pinFor.manage ? "Parent PIN" : `Leave ${active.name}'s profile?`}
             hint={pinFor.manage
               ? "Enter the parent PIN to add, change or delete profiles."
               : `Enter the parent PIN to switch to ${pinTarget?.name || "another profile"}.`}
-            onSubmit={async (pin) => {
-              if (!verifyParentalPin(pin)) return "That PIN is not right. Try again.";
-              await go(pinFor.id, pinFor.manage);
-              return null;
-            }}
+            onVerified={() => go(pinFor.id, pinFor.manage)}
             onCancel={() => setPinFor(null)}
-            length={parentalPinLength()}
             testID="profile-gate-pin"
           />
         </View>

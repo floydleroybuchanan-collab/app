@@ -12,7 +12,8 @@ import { useTvBackHandler } from "@/src/hooks/use-tv-back-to-guide";
 import { useTvRouteEntryFocus } from "@/src/hooks/use-tv-route-entry-focus";
 import { goToTab } from "@/src/utils/goToTab";
 import { useStore } from "@/src/store";
-import { parentalPinLength, setParentalPin, useParentalPin, verifyParentalPin } from "@/src/core/parentalPin";
+import { createParentalPin, readRecoveryCode, removeParentalPin, useParentalPin } from "@/src/core/parentalPin";
+import { ParentPinPrompt } from "@/src/components/ParentPinPrompt";
 import {
   AVATAR_GROUPS,
   BUILTIN_AVATARS,
@@ -199,16 +200,11 @@ export default function ProfilesScreen() {
     body = <Text style={styles.help}>Loading…</Text>;
   } else if (needPin) {
     body = (
-      <PinPad
+      <ParentPinPrompt
         title="Parent PIN"
         hint="Enter the parent PIN to add, change or delete profiles."
-        onSubmit={(pin) => {
-          if (!verifyParentalPin(pin)) return "That PIN is not right. Try again.";
-          setUnlocked(true);
-          return null;
-        }}
+        onVerified={(reset) => { setUnlocked(true); if (reset) setMessage("The new parent PIN is saved."); }}
         onCancel={() => goToTab(router, "/settings")}
-        length={parentalPinLength()}
         testID="profiles-pin"
       />
     );
@@ -280,6 +276,18 @@ export default function ProfilesScreen() {
               onPress={() => setPinStep(parental.hasPin ? { mode: "change", stage: "current" } : { mode: "create", stage: "new" })}
               testID="profiles-pin-change"
             />
+            {parental.hasPin ? (
+              <Button
+                label="Show recovery code"
+                icon="document-lock-outline"
+                onPress={() => {
+                  void readRecoveryCode().then((code) => setMessage(code
+                    ? `Recovery code: ${code}. Choose “Forgot PIN?” on any PIN screen and type it to set a new PIN.`
+                    : "This PIN has no recovery code yet (it was made before 2.7.0). Change the PIN to get one."));
+                }}
+                testID="profiles-pin-code"
+              />
+            ) : null}
             {parental.hasPin ? (
               <Button
                 label="Remove parent PIN"
@@ -622,23 +630,22 @@ function ProfileEditor({
 function PinFlow({ step, setStep, onDone }: { step: NonNullable<PinStep>; setStep: (step: PinStep) => void; onDone: (text: string) => void }) {
   if (step.stage === "current") {
     return (
-      <PinPad
+      <ParentPinPrompt
         key="current"
         title="Current parent PIN"
         hint={step.mode === "remove" ? "Enter the PIN to remove it." : "Enter the PIN you use now."}
-        onSubmit={async (pin) => {
-          if (!verifyParentalPin(pin)) return "That PIN is not right. Try again.";
+        onVerified={async (reset) => {
           if (step.mode === "remove") {
-            await setParentalPin(null);
+            await removeParentalPin();
             setStep(null);
             onDone("The parent PIN was removed.");
-            return null;
+            return;
           }
+          // "Forgot PIN?" already set a new PIN: nothing more to change.
+          if (reset) { setStep(null); onDone("The new parent PIN is saved."); return; }
           setStep({ ...step, stage: "new" });
-          return null;
         }}
         onCancel={() => setStep(null)}
-        length={parentalPinLength()}
         testID="profiles-pin-current"
       />
     );
@@ -664,10 +671,13 @@ function PinFlow({ step, setStep, onDone }: { step: NonNullable<PinStep>; setSte
       submitLabel="Save PIN"
       onSubmit={async (pin) => {
         if (pin !== step.first) { setStep({ ...step, stage: "new", first: undefined, retry: true }); return null; }
-        if (!(await setParentalPin(pin))) return "The PIN must be 4 numbers.";
+        const code = await createParentalPin(pin);
+        if (code === false) return "The PIN must be 4 numbers.";
         const then = step.then;
         setStep(null);
-        onDone("The parent PIN was saved.");
+        onDone(code
+          ? `The parent PIN was saved. Recovery code: ${code}. Write it down and keep it from children; it resets a forgotten PIN.`
+          : "The parent PIN was saved.");
         then?.();
         return null;
       }}

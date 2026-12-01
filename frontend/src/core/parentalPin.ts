@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
+import { NativeModules, Platform } from "react-native";
 import { storage } from "@/src/utils/storage";
+import { readRememberedLogin } from "@/src/auth/rememberedLogin";
 import {
   isNewParentalPin,
   normalizeParentalPin,
@@ -160,4 +162,88 @@ export function useParentalPin() {
 export async function isPlaybackGroupLocked(groups: string[]): Promise<boolean> {
   const state = await load();
   return !!state.pin && groups.some(group => state.lockedGroups.includes(group) && !sessionUnlocked.has(group));
+}
+
+/* ---------- Forgotten PIN: recovery code, remembered account password ---------- */
+
+const RECOVERY_KEY = "gs_parental_recovery_code";
+const RESET_LOCK_KEY = "gs_parental_reset_lock";
+const RESET_MAX_TRIES = 5;
+const RESET_LOCK_MS = 5 * 60 * 1000;
+
+function cleanCode(value: string): string {
+  return value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+/** A new one-time recovery code for the current PIN, kept in the device's secure storage. */
+async function newRecoveryCode(): Promise<string | null> {
+  const native = (NativeModules.CharmProfile as { recoveryCode?: () => Promise<string> } | undefined)?.recoveryCode;
+  if (Platform.OS !== "android" || !native) return null;
+  try {
+    const code = await native();
+    if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)) return null;
+    return (await storage.secureSet(RECOVERY_KEY, code)) ? code : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Saves a new 4-number parent PIN and returns its recovery code to show once
+ * (null if the code could not be made; the PIN is still saved). Returns false
+ * when the PIN is not 4 numbers.
+ */
+export async function createParentalPin(pin: string): Promise<string | null | false> {
+  if (!(await setParentalPin(pin))) return false;
+  return newRecoveryCode();
+}
+
+/** The current recovery code (shown again on the Profiles page, behind the PIN). */
+export async function readRecoveryCode(): Promise<string | null> {
+  const code = await storage.secureGet<string>(RECOVERY_KEY, "");
+  return typeof code === "string" && code ? code : null;
+}
+
+/** Removing the PIN removes its recovery code too. */
+export async function removeParentalPin(): Promise<void> {
+  await setParentalPin(null);
+  await storage.secureRemove(RECOVERY_KEY);
+}
+
+/** Milliseconds to wait before another reset try (0 = may try now). */
+export async function resetWaitMs(): Promise<number> {
+  const lock = await storage.getItem<{ tries: number; until: number }>(RESET_LOCK_KEY, { tries: 0, until: 0 });
+  return Math.max(0, (lock?.until || 0) - Date.now());
+}
+
+async function noteResetTry(ok: boolean): Promise<void> {
+  if (ok) { await storage.removeItem(RESET_LOCK_KEY); return; }
+  const lock = (await storage.getItem<{ tries: number; until: number }>(RESET_LOCK_KEY, { tries: 0, until: 0 })) || { tries: 0, until: 0 };
+  const tries = (lock.until > Date.now() ? 0 : lock.tries) + 1;
+  await storage.setItem(RESET_LOCK_KEY, tries >= RESET_MAX_TRIES ? { tries: 0, until: Date.now() + RESET_LOCK_MS } : { tries, until: 0 });
+}
+
+export type ResetCheck = "ok" | "wrong" | "locked";
+
+/** Checks a recovery code. Five wrong tries lock resetting for five minutes. */
+export async function checkRecoveryCode(input: string): Promise<ResetCheck> {
+  if (await resetWaitMs()) return "locked";
+  const saved = await readRecoveryCode();
+  const ok = !!saved && cleanCode(saved) === cleanCode(input) && cleanCode(input).length === 8;
+  await noteResetTry(ok);
+  return ok ? "ok" : "wrong";
+}
+
+/** True when this device remembers the account login, so its password can unlock a reset. */
+export async function canResetWithPassword(): Promise<boolean> {
+  return !!(await readRememberedLogin());
+}
+
+/** Checks the account password against the login remembered on this device (no network, no sign-out). */
+export async function checkAccountPassword(input: string): Promise<ResetCheck> {
+  if (await resetWaitMs()) return "locked";
+  const saved = await readRememberedLogin();
+  const ok = !!saved && input.length > 0 && saved.password === input;
+  await noteResetTry(ok);
+  return ok ? "ok" : "wrong";
 }

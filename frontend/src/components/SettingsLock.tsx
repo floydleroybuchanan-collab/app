@@ -3,9 +3,8 @@ import { StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { PurpleTvShell } from "@/src/components/PurpleTvShell";
 import { goToTab } from "@/src/utils/goToTab";
-import { parentalPinLength, verifyParentalPin } from "@/src/core/parentalPin";
 import { unlockSettingsForSession, useActiveProfile, useSettingsOpen } from "@/src/core/profiles";
-import { PinPad } from "@/src/components/PinPad";
+import { ParentPinPrompt } from "@/src/components/ParentPinPrompt";
 import { fonts, tvColors, ph } from "@/src/theme";
 
 /**
@@ -21,15 +20,10 @@ export function SettingsLock({ children, onCancel }: { children: React.ReactNode
     <View style={styles.wrap} testID="settings-lock">
       <Text style={styles.kicker}>SETTINGS ARE LOCKED</Text>
       <Text style={styles.text}>Settings are locked on {profile.name}&apos;s profile. A parent can open them with the PIN.</Text>
-      <PinPad
+      <ParentPinPrompt
         title="Parent PIN"
-        onSubmit={(pin) => {
-          if (!verifyParentalPin(pin)) return "That PIN is not right. Try again.";
-          unlockSettingsForSession();
-          return null;
-        }}
+        onVerified={() => unlockSettingsForSession()}
         onCancel={onCancel}
-        length={parentalPinLength()}
         testID="settings-lock-pin"
       />
     </View>

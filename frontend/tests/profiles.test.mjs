@@ -98,3 +98,28 @@ test("every new parent PIN is exactly 4 numbers; an older longer PIN still unloc
   const settings = await text("app/(tabs)/settings.tsx");
   assert.ok(settings.includes("if (!/^\\d{4}$/.test(pinDraft))"));
 });
+
+test("a forgotten parent PIN can be reset with the recovery code or the remembered account password", async () => {
+  const pin = await text("src/core/parentalPin.ts");
+  assert.match(pin, /const RESET_MAX_TRIES = 5;/);
+  assert.match(pin, /const RESET_LOCK_MS = 5 \* 60 \* 1000;/);
+  // Checked on the device only: signing in again could sign this TV out (one session per account).
+  assert.match(pin, /const saved = await readRememberedLogin\(\);/);
+  assert.doesNotMatch(pin, /loginToAccount/);
+  assert.match(pin, /return \(await storage\.secureSet\(RECOVERY_KEY, code\)\) \? code : null;/);
+  const prompt = await text("src/components/ParentPinPrompt.tsx");
+  assert.match(prompt, /Forgot PIN\?/);
+  assert.match(prompt, /Clear data/);
+  for (const file of ["src/components/ProfileGate.tsx", "src/components/SettingsLock.tsx", "app/profiles.tsx"])
+    assert.match(await text(file), /<ParentPinPrompt/, file);
+  const module = await text("android/app/src/main/java/com/charmiptv/app/CharmProfileModule.kt");
+  assert.match(module, /val random = java\.security\.SecureRandom\(\)/);
+});
+
+test("built-in profile pictures are the licensed Fluent Emoji set with its credit", async () => {
+  const license = await text("assets/avatars/LICENSE-fluentui-emoji.txt");
+  assert.match(license, /MIT License/);
+  assert.match(license, /Copyright \(c\) Microsoft Corporation/);
+  const settings = await text("app/(tabs)/settings.tsx");
+  assert.match(settings, /Fluent Emoji 3D, Copyright \(c\) Microsoft Corporation, used under the MIT License/);
+});

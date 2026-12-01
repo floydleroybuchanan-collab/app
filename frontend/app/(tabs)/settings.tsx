@@ -59,7 +59,7 @@ import { useChannelCustomize } from "@/src/core/channelCustomize";
 import { useUserAgentPreference } from "@/src/core/userAgentPreference";
 import { MAX_USER_AGENT_LENGTH, USER_AGENT_PRESETS, cleanUserAgentInput, resolveUserAgent, type UserAgentPreset } from "@/src/core/userAgent";
 import { useGuideUiPreferences } from "@/src/core/guideUiPreferences";
-import { useParentalPin } from "@/src/core/parentalPin";
+import { createParentalPin, removeParentalPin, useParentalPin } from "@/src/core/parentalPin";
 import { failedStreamCount, listFailedChannelIds } from "@/src/core/streamFailureRegistry";
 import {
   useSubtitlePreferences,
@@ -1138,10 +1138,12 @@ function SettingsScreenContent() {
                         setBackupStatus("The PIN must be exactly 4 numbers.");
                         return;
                       }
-                      parental.setPin(pinDraft);
+                      const draft = pinDraft;
                       setPinDraft("");
                       setCurrentPinDraft("");
-                      setBackupStatus("Parental PIN saved.");
+                      void createParentalPin(draft).then((code) => setBackupStatus(code
+                        ? `Parental PIN saved. Recovery code: ${code}. Write it down: it resets a forgotten PIN (“Forgot PIN?” on any PIN screen).`
+                        : code === false ? "The PIN must be exactly 4 numbers." : "Parental PIN saved."));
                     }}
                   />
                   <Action
@@ -1158,7 +1160,7 @@ function SettingsScreenContent() {
                         setBackupStatus(`The PIN is needed by ${needing.map((profile) => profile.name).join(", ")} (Kids or locked Settings). Change or delete those profiles first.`);
                         return;
                       }
-                      parental.setPin(null);
+                      void removeParentalPin();
                       setPinDraft("");
                       setCurrentPinDraft("");
                       setBackupStatus("Parental PIN cleared.");
@@ -1396,6 +1398,8 @@ function SettingsScreenContent() {
                 <InfoRow label="Install package" value="Purple / side-by-side" />
                 <InfoRow label="Core" value="perf/opt-fix performance grade" />
                 <Text style={styles.help}>This branch changes presentation and navigation while preserving the optimized playback, guide, cache, and source architecture underneath.</Text>
+                {/* Required credit for the built-in profile pictures (MIT License). */}
+                <Text style={styles.help}>Built-in profile pictures: Fluent Emoji 3D, Copyright (c) Microsoft Corporation, used under the MIT License (github.com/microsoft/fluentui-emoji).</Text>
                 <View style={styles.divider} />
                 <Text style={styles.help}>Questions, announcements, and community help:</Text>
                 <Action label="Open Charming MediaLab Telegram" icon="paper-plane-outline" onPress={() => void Linking.openURL(TELEGRAM_COMMUNITY_URL)} />

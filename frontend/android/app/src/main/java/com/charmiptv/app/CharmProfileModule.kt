@@ -70,6 +70,15 @@ class CharmProfileModule(private val context: ReactApplicationContext) :
     promise.resolve(true)
   }
 
+  /** A parent PIN recovery code such as "K7QF-29XM" (no 0/O or 1/I), from the secure random source. */
+  @ReactMethod
+  fun recoveryCode(promise: Promise) {
+    val letters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    val random = java.security.SecureRandom()
+    val code = (0 until 8).map { letters[random.nextInt(letters.length)] }.joinToString("")
+    promise.resolve(code.substring(0, 4) + "-" + code.substring(4))
+  }
+
   @ReactMethod
   fun deleteData(id: String, promise: Promise) {
     worker.execute {
