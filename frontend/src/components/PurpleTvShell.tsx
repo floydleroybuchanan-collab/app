@@ -114,11 +114,6 @@ export const PURPLE_DRAWER_ANIMATION_MS = 180;
 // Native forwards only the first press of a held key, so this guards a double
 // event and nothing else; quick intentional presses must get through.
 const GUIDE_DRAWER_TRANSFER_GUARD_MS = 90;
-// Most TVs overscan the picture a little, so the app's own left and right edges
-// were drawn just past the visible glass. Every TV page keeps this much clear
-// on each side (the Screen Fit calibration in Settings still adds or removes).
-// Full-screen video is never inset.
-export const TV_SIDE_SAFE_FRACTION = 0.02;
 
 /**
  * The icon rail's ten destinations and Exit must fit the rail's own height. On
@@ -356,10 +351,10 @@ export function PurpleTvShell({
   const lastIconRailFocusRequestRef = useRef(iconRailFocusRequest);
   const { calibration } = useTvCalibration();
   const edges = useMemo(() => {
+    // Same screen edges as 2.6.9: the TV's own safe area plus Settings > Appearance > TV screen fit.
     const safe = getTvSafeInsets(width, height, deviceLayoutMode);
-    const side = !phone && !immersiveContent ? Math.round(width * TV_SIDE_SAFE_FRACTION) : 0;
-    return combineTvEdgeInsets({ ...safe, left: safe.left + side, right: safe.right + side }, calibration);
-  }, [calibration, deviceLayoutMode, height, immersiveContent, phone, width]);
+    return combineTvEdgeInsets(safe, calibration);
+  }, [calibration, deviceLayoutMode, height, width]);
   // The groups drawer takes a column of its own in the shell row, beside the
   // rail. The page is laid out in the width that is left, so opening the drawer
   // moves the preview, description and grid over rather than covering them.

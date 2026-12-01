@@ -27,11 +27,10 @@ test("ten rail icons and Exit fit inside the rail on 1080p and 720p TVs", async 
   }
 });
 
-test("TV pages keep a small overscan margin on the left and right, never over video", async () => {
+test("TV screen edges are back to 2.6.9: safe area plus the user's screen fit, no extra side margin", async () => {
   const shell = await text("src/components/PurpleTvShell.tsx");
-  assert.match(shell, /export const TV_SIDE_SAFE_FRACTION = 0\.02;/);
-  assert.match(shell, /const side = !phone && !immersiveContent \? Math\.round\(width \* TV_SIDE_SAFE_FRACTION\) : 0;/);
-  assert.match(shell, /left: safe\.left \+ side, right: safe\.right \+ side/);
+  assert.doesNotMatch(shell, /TV_SIDE_SAFE_FRACTION/);
+  assert.match(shell, /const safe = getTvSafeInsets\(width, height, deviceLayoutMode\);\s*return combineTvEdgeInsets\(safe, calibration\);/);
 });
 
 test("focus landing on the rail never opens drawer 1 by itself; Left or OK does", async () => {
