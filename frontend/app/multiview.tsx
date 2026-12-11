@@ -23,6 +23,8 @@ import { requestGuideJump } from "@/src/core/guideSearchJump";
 import { requestNativeFocusWithRetry } from "@/src/utils/tvFocus";
 import { useAppPolicy } from "@/src/core/useAppPolicy";
 import { getAppPolicy } from "@/src/core/appPolicy";
+import { canUse, useEntitlements } from "@/src/core/entitlements";
+import { PlanLock } from "@/src/components/PlanLock";
 
 const Surface = Platform.OS === "android" && multiview ? requireNativeComponent<ViewProps & { slot: number; session: string }>("CharmMultiviewSurface") : View;
 let sequence = 0;
@@ -68,7 +70,21 @@ function ChooserList({ rows, current, focusRef, onPick, onFocus }: { rows: Choos
       <Text style={styles.chooserCount}>{item.count}</Text>
     </Pressable>} />;
 }
+/** Multiview is part of the paid plans (always available while plans are switched off). */
 export default function MultiviewScreen() {
+  const allowed = canUse(useEntitlements(), "multiview");
+  const router = useRouter();
+  if (!allowed) {
+    return (
+      <View style={{ flex: 1, backgroundColor: "#0B0420" }}>
+        <PlanLock feature="Multiview" onBack={() => router.back()} testID="multiview-plan-lock" />
+      </View>
+    );
+  }
+  return <MultiviewScreenContent />;
+}
+
+function MultiviewScreenContent() {
   const router = useRouter();
   const appPolicy = useAppPolicy();
   const { hiddenIds } = useChannelCustomize();

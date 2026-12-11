@@ -1,4 +1,5 @@
 import type { ManagedContentAccess } from "@/src/auth/managedContentAccess";
+import type { Entitlements } from "@/src/core/entitlements";
 
 export type { ManagedContentAccess } from "@/src/auth/managedContentAccess";
 
@@ -47,6 +48,9 @@ export type ReferralSummary = {
 type AccountEnvelope = {
   success?: boolean;
   error?: string;
+  /** Machine-readable reason, e.g. "plan_required", "line_pending", "trial_used". */
+  code?: string;
+  entitlements?: Entitlements;
   token?: string;
   user?: AccountUser;
   referral?: ReferralSummary;
@@ -157,4 +161,26 @@ export function permanentlyCancelAccount(token: string, password: string): Promi
     method: "DELETE",
     body: JSON.stringify({ password, confirmation: "please cancel me" }),
   }, token);
+}
+
+/* ---------------- Paid plans (inactive until the account service switches them on) ---------------- */
+
+export function getEntitlements(token: string): Promise<AccountApiResult> {
+  return accountRequest("/me/entitlements", { method: "GET" }, token);
+}
+
+export function startTrialRequest(token: string, deviceId?: string | null): Promise<AccountApiResult> {
+  return accountRequest("/trial/start", { method: "POST", body: JSON.stringify(deviceId ? { device_id: deviceId } : {}) }, token);
+}
+
+export function redeemCodeRequest(token: string, code: string): Promise<AccountApiResult> {
+  return accountRequest("/redeem", { method: "POST", body: JSON.stringify({ code: code.trim() }) }, token);
+}
+
+/** Free-tier sign-up without an invitation (only where the service allows it). */
+export function signUpAccount(username: string, email: string, password: string): Promise<AccountApiResult> {
+  return accountRequest("/auth/signup", {
+    method: "POST",
+    body: JSON.stringify({ username: username.trim(), email: email.trim().toLowerCase(), password }),
+  });
 }

@@ -1,25 +1,67 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { AppState } from "react-native";
+import { AppState, NativeModules, Platform } from "react-native";
 
 import {
   generateReferralInvite,
   deleteReferralInviteHistory,
   getCurrentAccount,
+  getEntitlements,
   getManagedContentAccess,
   getReferralSummary,
   loginToAccount,
   logoutAccount,
   permanentlyCancelAccount,
+  redeemCodeRequest,
   registerAccountWithInvite,
+  signUpAccount,
+  startTrialRequest,
+  type AccountApiResult,
   type AccountUser,
   type ReferralSummary,
 } from "@/src/auth/accountApi";
 import { clearManagedContentAccess, configureManagedContentAccess } from "@/src/auth/managedContentAccess";
 import { storage } from "@/src/utils/storage";
 import { forgetRememberedLogin, saveRememberedLogin } from "./rememberedLogin";
+import { sanitizeEntitlements, setEntitlements, UNRESTRICTED, type Entitlements } from "@/src/core/entitlements";
+import { reloadPlaylistCatalog } from "@/src/source.native";
 
 export const ACCOUNT_SESSION_TOKEN_KEY = "charm_account_session_token_v1";
 const SESSION_RECHECK_MS = 5 * 60_000;
+const ENTITLEMENTS_CACHE_KEY = "charm_entitlements_v1";
+const LINE_PENDING_NOTICE = "Your channels are being set up. They will appear soon.";
+
+type ContentOutcome = "ok" | "locked" | "pending" | "revoked" | "unavailable";
+
+/**
+ * What a /content/access answer means. A plan without supplied channels
+ * ("plan_required") or a line still being made ("line_pending") is not a
+ * sign-in problem: the viewer stays signed in with personal playlists only.
+ */
+function contentOutcome(content: AccountApiResult): ContentOutcome {
+  const status = content.response?.status;
+  if (status === 403 && content.data.code === "plan_required") return "locked";
+  if (status === 503 && content.data.code === "line_pending") return "pending";
+  if (status === 401 || status === 403) return "revoked";
+  if (!content.response?.ok || !content.data.success || !content.data.content || !configureManagedContentAccess(content.data.content)) return "unavailable";
+  return "ok";
+}
+
+/** A per-app device key so one TV gets one free trial (the service keeps only a hash). */
+function trialDeviceId(): string | null {
+  if (Platform.OS !== "android") return null;
+  try {
+    const value = (NativeModules.CharmProfile as { trialDeviceIdSync?: () => string } | undefined)?.trialDeviceIdSync?.();
+    return typeof value === "string" && value ? value : null;
+  } catch { return null; }
+}
+
+function trialError(result: AccountApiResult): string {
+  switch (result.data.code) {
+    case "trial_used": return "The free trial was already used on this account or this device.";
+    case "not_free": return "The free trial is only for accounts on the free plan.";
+    default: return result.data.error || "The free trial could not be started. Try again.";
+  }
+}
 
 type AuthStatus = "restoring" | "signed_out" | "signed_in" | "unavailable";
 
@@ -35,6 +77,13 @@ type AuthContextValue = {
   cancelAccount: (password: string) => Promise<string | null>;
   signOut: () => Promise<void>;
   retryRestore: () => Promise<void>;
+  /** Paid plans: unrestricted while the service has them switched off. */
+  entitlements: Entitlements;
+  refreshEntitlements: () => Promise<void>;
+  startTrial: () => Promise<string | null>;
+  redeemCode: (code: string) => Promise<string | null>;
+  /** Free-tier sign-up without an invitation (where the service allows it). */
+  signUp: (username: string, email: string, password: string) => Promise<string | null>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -43,19 +92,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>("restoring");
   const [user, setUser] = useState<AccountUser | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [entitlements, setEntitlementsState] = useState<Entitlements>(UNRESTRICTED);
   const tokenRef = useRef<string | null>(null);
   const validationRef = useRef<Promise<void> | null>(null);
   const lastValidatedAtRef = useRef(0);
 
+  const applyEntitlements = useCallback((value: Entitlements) => {
+    setEntitlementsState(value);
+    setEntitlements(value);
+  }, []);
+
+  /** Asks the service what this account may use; offline, the last answer is used (with its grace period). */
+  const loadEntitlements = useCallback(async (token: string) => {
+    const result = await getEntitlements(token);
+    if (tokenRef.current !== token) return;
+    if (result.response?.status === 404) { applyEntitlements(UNRESTRICTED); return; }
+    if (result.response?.ok && result.data.success) {
+      const value = sanitizeEntitlements(result.data.entitlements) || UNRESTRICTED;
+      applyEntitlements(value);
+      await storage.setItem(ENTITLEMENTS_CACHE_KEY, value);
+      return;
+    }
+    const cached = sanitizeEntitlements(await storage.getItem<unknown>(ENTITLEMENTS_CACHE_KEY, null));
+    if (cached && tokenRef.current === token) applyEntitlements(cached);
+  }, [applyEntitlements]);
+
   const clearLocalSession = useCallback(async (message?: string) => {
     tokenRef.current = null;
     clearManagedContentAccess();
+    applyEntitlements(UNRESTRICTED);
+    void storage.removeItem(ENTITLEMENTS_CACHE_KEY);
     lastValidatedAtRef.current = 0;
     setUser(null);
     setNotice(message || null);
     setStatus("signed_out");
     await storage.secureRemove(ACCOUNT_SESSION_TOKEN_KEY);
-  }, []);
+  }, [applyEntitlements]);
 
   const validateToken = useCallback(async (token: string, restoring = false) => {
     if (!restoring && tokenRef.current !== token) return;
@@ -83,11 +155,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     {
       const content = await getManagedContentAccess(token);
       if (!restoring && tokenRef.current !== token) return;
-      if (content.response?.status === 401 || content.response?.status === 403) {
+      const outcome = contentOutcome(content);
+      if (outcome === "revoked") {
         await clearLocalSession("Your session expired or was revoked. Please sign in again.");
         return;
       }
-      if (!content.response?.ok || !content.data.success || !content.data.content || !configureManagedContentAccess(content.data.content)) {
+      if (outcome === "locked" || outcome === "pending") {
+        clearManagedContentAccess();
+        if (outcome === "pending") sourceNotice = LINE_PENDING_NOTICE;
+      } else if (outcome === "unavailable") {
         sourceNotice = "Supplied sources are temporarily unavailable. Your personal playlists remain available in Settings → Playlists.";
       }
     }
@@ -96,7 +172,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(result.data.user);
     setNotice(sourceNotice);
     setStatus("signed_in");
-  }, [clearLocalSession]);
+    void loadEntitlements(token);
+  }, [clearLocalSession, loadEntitlements]);
 
   const restore = useCallback(async () => {
     setStatus("restoring");
@@ -108,8 +185,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setStatus("signed_out");
       return;
     }
+    const cached = sanitizeEntitlements(await storage.getItem<unknown>(ENTITLEMENTS_CACHE_KEY, null));
+    if (cached) applyEntitlements(cached);
     await validateToken(stored, true);
-  }, [validateToken]);
+  }, [applyEntitlements, validateToken]);
 
   useEffect(() => {
     void restore();
@@ -146,13 +225,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return result.data.error || "Unable to sign in.";
     }
     const content = await getManagedContentAccess(result.data.token);
-    if (content.response?.status === 401 || content.response?.status === 403) {
+    const outcome = contentOutcome(content);
+    if (outcome === "revoked") {
       void logoutAccount(result.data.token);
       return "Your session expired. Please sign in again.";
     }
-    if (!content.response?.ok || !content.data.success || !content.data.content || !configureManagedContentAccess(content.data.content)) {
+    if (outcome !== "ok") {
       clearManagedContentAccess();
-      setNotice("Supplied sources are temporarily unavailable. You can use your personal playlists.");
+      if (outcome === "pending") setNotice(LINE_PENDING_NOTICE);
+      else if (outcome === "unavailable") setNotice("Supplied sources are temporarily unavailable. You can use your personal playlists.");
     }
     const saved = await storage.secureSet(ACCOUNT_SESSION_TOKEN_KEY, result.data.token);
     if (!saved) {
@@ -167,8 +248,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     lastValidatedAtRef.current = Date.now();
     setUser(result.data.user);
     setStatus("signed_in");
+    void loadEntitlements(result.data.token);
     return null;
-  }, []);
+  }, [loadEntitlements]);
 
   const acceptAuthenticatedResult = useCallback(async (
     result: Awaited<ReturnType<typeof registerAccountWithInvite>>,
@@ -177,13 +259,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return result.data.error || "Unable to create the account.";
     }
     const content = await getManagedContentAccess(result.data.token);
-    if (content.response?.status === 401 || content.response?.status === 403) {
+    const outcome = contentOutcome(content);
+    if (outcome === "revoked") {
       void logoutAccount(result.data.token);
       return "Your session expired. Please sign in again.";
     }
-    if (!content.response?.ok || !content.data.success || !content.data.content || !configureManagedContentAccess(content.data.content)) {
+    if (outcome !== "ok") {
       clearManagedContentAccess();
-      setNotice("Supplied sources are temporarily unavailable. You can use your personal playlists.");
+      if (outcome === "pending") setNotice(LINE_PENDING_NOTICE);
+      else if (outcome === "unavailable") setNotice("Supplied sources are temporarily unavailable. You can use your personal playlists.");
     }
     const saved = await storage.secureSet(ACCOUNT_SESSION_TOKEN_KEY, result.data.token);
     if (!saved) {
@@ -195,13 +279,59 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     lastValidatedAtRef.current = Date.now();
     setUser(result.data.user);
     setStatus("signed_in");
+    void loadEntitlements(result.data.token);
     return null;
-  }, []);
+  }, [loadEntitlements]);
 
   const register = useCallback(async (inviteCode: string, username: string, email: string, password: string, challengeToken?: string) => {
     setNotice(null);
     return acceptAuthenticatedResult(await registerAccountWithInvite(inviteCode, username, email, password, challengeToken));
   }, [acceptAuthenticatedResult]);
+
+  const signUp = useCallback(async (username: string, email: string, password: string) => {
+    setNotice(null);
+    const result = await signUpAccount(username, email, password);
+    if (result.response?.status === 404) return "An invitation code is needed to create an account right now.";
+    return acceptAuthenticatedResult(result);
+  }, [acceptAuthenticatedResult]);
+
+  /** After a trial or a purchase: fetch the now-allowed channels and reload the channel list. */
+  const refreshContent = useCallback(async (token: string) => {
+    const content = await getManagedContentAccess(token);
+    if (tokenRef.current !== token) return;
+    const outcome = contentOutcome(content);
+    if (outcome === "locked" || outcome === "pending") clearManagedContentAccess();
+    setNotice(outcome === "pending" ? LINE_PENDING_NOTICE : null);
+    try { await reloadPlaylistCatalog(); } catch { /* the regular refresh picks the channels up */ }
+  }, []);
+
+  const startTrial = useCallback(async () => {
+    const token = tokenRef.current;
+    if (!token) return "Please sign in again.";
+    const result = await startTrialRequest(token, trialDeviceId());
+    if (!result.response?.ok || !result.data.success) return trialError(result);
+    const value = sanitizeEntitlements(result.data.entitlements);
+    if (value) { applyEntitlements(value); await storage.setItem(ENTITLEMENTS_CACHE_KEY, value); }
+    await refreshContent(token);
+    return null;
+  }, [applyEntitlements, refreshContent]);
+
+  const redeemCode = useCallback(async (code: string) => {
+    const token = tokenRef.current;
+    if (!token) return "Please sign in again.";
+    if (!code.trim()) return "Type the code first.";
+    const result = await redeemCodeRequest(token, code);
+    if (!result.response?.ok || !result.data.success) return result.data.error || "That code could not be used.";
+    const value = sanitizeEntitlements(result.data.entitlements);
+    if (value) { applyEntitlements(value); await storage.setItem(ENTITLEMENTS_CACHE_KEY, value); }
+    await refreshContent(token);
+    return null;
+  }, [applyEntitlements, refreshContent]);
+
+  const refreshEntitlements = useCallback(async () => {
+    const token = tokenRef.current;
+    if (token) await loadEntitlements(token);
+  }, [loadEntitlements]);
 
   const referralRequest = useCallback(async (action: "load" | "create" | "delete", invitationId?: string) => {
     const token = tokenRef.current;
@@ -250,7 +380,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     cancelAccount,
     signOut,
     retryRestore: restore,
-  }), [cancelAccount, notice, referralRequest, register, restore, signIn, signOut, status, user]);
+    entitlements,
+    refreshEntitlements,
+    startTrial,
+    redeemCode,
+    signUp,
+  }), [cancelAccount, entitlements, notice, redeemCode, referralRequest, refreshEntitlements, register, restore, signIn, signOut, signUp, startTrial, status, user]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

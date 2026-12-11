@@ -22,6 +22,7 @@ import { addTvKeyListener } from "@/src/utils/tvRemote";
 import { usePhoneUi } from "@/src/utils/tvLayout";
 import { searchVod, vodTitleSection, type VodRecentItem } from "@/src/core/vodRecent";
 import { useActiveProfile } from "@/src/core/profiles";
+import { canUse, useEntitlements } from "@/src/core/entitlements";
 
 // Movies and series come from the VOD provider over the network: wait for
 // typing to pause a little longer than the on-device channel search.
@@ -46,7 +47,8 @@ function SearchScreenContent() {
   const [vodResults, setVodResults] = useState<VodRecentItem[]>([]);
   const [vodSearching, setVodSearching] = useState(false);
   // Movies and Series are not searched on a profile without Video OnDemand.
-  const vodAllowed = useActiveProfile().rules.vod;
+  const planAllowsVod = canUse(useEntitlements(), "vod");
+  const vodAllowed = useActiveProfile().rules.vod && planAllowsVod;
   const firstResultRef = useRef<unknown>(null);
   const firstKeyRef = useRef<unknown>(null);
   const focusResultsWhenReadyRef = useRef(false);

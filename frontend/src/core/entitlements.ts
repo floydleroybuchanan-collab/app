@@ -1,0 +1,132 @@
+import { useSyncExternalStore } from "react";
+
+/**
+ * What the signed-in account may use, as the account service says.
+ *
+ * The service is the judge: this only decides what to show or lock. While the
+ * service has paid plans switched off (or an older service has no such route)
+ * `enabled` is false and everything stays unlocked, exactly as in 2.7.1.
+ */
+
+export type PlanFeature = "supplied_channels" | "vod" | "multiview" | "priority_support" | "early_access";
+export const PLAN_FEATURES: readonly PlanFeature[] = ["supplied_channels", "vod", "multiview", "priority_support", "early_access"];
+
+export type PlanSummary = {
+  id: string;
+  name: string;
+  tier: number;
+  months: number;
+  price_cents: number;
+  currency: string;
+  connections: number;
+  profiles: number;
+  features: PlanFeature[];
+};
+
+export type Entitlements = {
+  enabled: boolean;
+  status?: "free" | "trial" | "active" | "legacy";
+  plan?: { id: string; name: string; tier: number };
+  paid_until?: number | null;
+  connections?: number;
+  profiles?: number;
+  features?: PlanFeature[];
+  trial?: { available: boolean; days: number; plan: string | null };
+  plans?: PlanSummary[];
+  payment_methods?: string[];
+  checked_at?: number;
+};
+
+/** Paid features stay usable this long without reaching the service (a short outage never locks anyone out). */
+export const OFFLINE_GRACE_SECONDS = 48 * 3600;
+export const UNRESTRICTED: Entitlements = { enabled: false };
+
+const num = (value: unknown, fallback = 0) => (Number.isFinite(Number(value)) ? Number(value) : fallback);
+const features = (value: unknown): PlanFeature[] =>
+  Array.isArray(value) ? value.filter((item): item is PlanFeature => PLAN_FEATURES.includes(item as PlanFeature)) : [];
+
+function cleanPlan(raw: any): PlanSummary | null {
+  if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || typeof raw.name !== "string") return null;
+  return {
+    id: raw.id.slice(0, 32), name: raw.name.slice(0, 40), tier: num(raw.tier), months: num(raw.months),
+    price_cents: Math.max(0, num(raw.price_cents)), currency: /^[A-Z]{3}$/.test(String(raw.currency)) ? raw.currency : "USD",
+    connections: Math.max(1, num(raw.connections, 1)), profiles: Math.max(1, num(raw.profiles, 1)), features: features(raw.features),
+  };
+}
+
+/** Validates whatever the service (or the cache) returned. */
+export function sanitizeEntitlements(raw: unknown): Entitlements | null {
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as Record<string, any>;
+  if (value.enabled !== true) return UNRESTRICTED;
+  const status = ["free", "trial", "active", "legacy"].includes(value.status) ? value.status : "free";
+  return {
+    enabled: true,
+    status,
+    plan: value.plan && typeof value.plan.id === "string" ? { id: value.plan.id, name: String(value.plan.name || ""), tier: num(value.plan.tier) } : { id: "free", name: "Free", tier: 0 },
+    paid_until: value.paid_until === null || value.paid_until === undefined ? null : num(value.paid_until),
+    connections: Math.max(1, num(value.connections, 1)),
+    profiles: Math.max(1, num(value.profiles, 1)),
+    features: features(value.features),
+    trial: { available: value.trial?.available === true, days: num(value.trial?.days, 7), plan: typeof value.trial?.plan === "string" ? value.trial.plan : null },
+    plans: Array.isArray(value.plans) ? value.plans.map(cleanPlan).filter((plan): plan is PlanSummary => !!plan) : [],
+    payment_methods: Array.isArray(value.payment_methods) ? value.payment_methods.filter((m: unknown) => typeof m === "string").slice(0, 12) : [],
+    checked_at: num(value.checked_at, Math.floor(Date.now() / 1000)),
+  };
+}
+
+/**
+ * The entitlements to use now from a cached copy: a paid plan that ended while
+ * offline drops to the free tier, and a cache older than the grace period
+ * keeps only what the free tier has.
+ */
+export function effectiveEntitlements(value: Entitlements | null, nowSeconds = Math.floor(Date.now() / 1000)): Entitlements {
+  if (!value || !value.enabled) return UNRESTRICTED;
+  const ended = (value.status === "trial" || value.status === "active") && value.paid_until != null && value.paid_until <= nowSeconds;
+  const stale = value.checked_at != null && nowSeconds - value.checked_at > OFFLINE_GRACE_SECONDS;
+  if (!ended && !stale) return value;
+  return { ...value, status: ended ? "free" : value.status, features: [], profiles: 1, connections: 1 };
+}
+
+export function canUse(value: Entitlements | null, feature: PlanFeature): boolean {
+  const effective = effectiveEntitlements(value);
+  return !effective.enabled || !!effective.features?.includes(feature);
+}
+
+/** Most profiles this account may have (Settings > Profiles). */
+export function profileLimit(value: Entitlements | null, max: number): number {
+  const effective = effectiveEntitlements(value);
+  return effective.enabled ? Math.max(1, Math.min(max, effective.profiles || 1)) : max;
+}
+
+export function formatPrice(plan: Pick<PlanSummary, "price_cents" | "currency">): string {
+  if (!plan.price_cents) return "Free";
+  try {
+    return new Intl.NumberFormat(undefined, { style: "currency", currency: plan.currency }).format(plan.price_cents / 100);
+  } catch {
+    return `${(plan.price_cents / 100).toFixed(2)} ${plan.currency}`;
+  }
+}
+
+/* ---------- Shared state (set by AuthContext, read anywhere) ---------- */
+
+let current: Entitlements = UNRESTRICTED;
+const listeners = new Set<() => void>();
+
+export function setEntitlements(value: Entitlements | null): void {
+  current = value || UNRESTRICTED;
+  for (const listener of Array.from(listeners)) { try { listener(); } catch {} }
+}
+
+export function getEntitlementsSnapshot(): Entitlements {
+  return current;
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function useEntitlements(): Entitlements {
+  return useSyncExternalStore(subscribe, getEntitlementsSnapshot, getEntitlementsSnapshot);
+}

@@ -5,6 +5,7 @@ import { findNodeHandle, Pressable, ScrollView, StyleSheet, Text, View, useWindo
 import { Image } from "expo-image";
 import { loadVodContinue, loadVodRecent, sameVodRecent, vodTitleSection, type VodRecentItem } from "@/src/core/vodRecent";
 import { useActiveProfile } from "@/src/core/profiles";
+import { canUse, useEntitlements } from "@/src/core/entitlements";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
 import { LinearGradient } from "expo-linear-gradient";
@@ -238,7 +239,8 @@ function LiveTvHomeScreenContent() {
   // Movies and episodes stopped part way (one card per show, its latest episode).
   const [vodContinue, setVodContinue] = useState<VodRecentItem[]>([]);
   // No Video OnDemand rows (and no lookups) on a profile that may not use it.
-  const vodAllowed = useActiveProfile().rules.vod;
+  const planAllowsVod = canUse(useEntitlements(), "vod");
+  const vodAllowed = useActiveProfile().rules.vod && planAllowsVod;
   useFocusEffect(
     useCallback(() => {
       if (!vodAllowed) {

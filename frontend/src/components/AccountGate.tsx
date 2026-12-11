@@ -24,7 +24,7 @@ import { fonts, radius, tvColors } from "@/src/theme";
 import { setGuideNavigationActive, setRemoteContext, setPointerActive } from "@/src/utils/tvRemote";
 
 export function AccountGate({ children }: { children: React.ReactNode }) {
-  const { status, user, notice, signIn, register, signOut, retryRestore } = useAuth();
+  const { status, user, notice, signIn, register, signUp, signOut, retryRestore } = useAuth();
   const { width, height } = useWindowDimensions();
   const wide = width >= 700 && width > height;
   const compact = wide && height < 600;
@@ -95,8 +95,8 @@ export function AccountGate({ children }: { children: React.ReactNode }) {
 
   const submitRegistration = useCallback(async () => {
     if (busy) return;
-    if (!inviteCode.trim() || !username.trim() || !email.trim() || !password) {
-      setError("Enter the invitation code, username, email, and password.");
+    if (!username.trim() || !email.trim() || !password) {
+      setError("Enter a username, email, and password.");
       return;
     }
     if (password.length < 8) {
@@ -110,6 +110,13 @@ export function AccountGate({ children }: { children: React.ReactNode }) {
     setBusy(true);
     setError(null);
     try {
+      // No invitation code: a free account, where the service offers them.
+      if (!inviteCode.trim()) {
+        const message = await signUp(username, email, password);
+        if (message) setError(message);
+        else { setPassword(""); setConfirmPassword(""); }
+        return;
+      }
       const policy=await securityRequest<{requires_telegram_approval:boolean}>('/auth/registration-policy',{invite_code:inviteCode});
       if(policy.requires_telegram_approval){setSecurityScreen('registration');return;}
       const message = await register(inviteCode, username, email, password);
@@ -123,7 +130,7 @@ export function AccountGate({ children }: { children: React.ReactNode }) {
     } finally {
       setBusy(false);
     }
-  }, [busy, confirmPassword, email, inviteCode, password, register, username]);
+  }, [busy, confirmPassword, email, inviteCode, password, register, signUp, username]);
 
   if (status === "signed_in") {
     const expiresAt = user?.expires_at == null ? null : Number(user.expires_at) * (Number(user.expires_at) < 10_000_000_000 ? 1000 : 1);
@@ -219,7 +226,7 @@ export function AccountGate({ children }: { children: React.ReactNode }) {
 
         {mode === "register" ? (
           <>
-            <Text style={styles.label}>Invitation code</Text>
+            <Text style={styles.label}>Invitation code (leave empty for a free account)</Text>
             <TextInput
               value={inviteCode}
               onChangeText={setInviteCode}

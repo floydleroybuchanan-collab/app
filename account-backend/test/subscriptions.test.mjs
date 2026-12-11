@@ -108,7 +108,7 @@ test("a customer's own line replaces the shared sources; secrets stay encrypted 
   assert.equal(f.db.prepare("SELECT status FROM sub_lines WHERE id=?").get(added.body.line.id).status, "disabled");
   assert.equal((await f.request("/content/access", { token: t })).status, 403);
   const keyless = on(fixture(), { LINE_SECRET_KEY: "" });
-  const r = await keyless.request("/admin/subscription-lines", { method: "POST", token: keyless.ownerToken, body: { kind: "m3u", playlist_url: "http://x.example.test/p.m3u" } });
+  const r = await keyless.request("/admin/subscription-lines", { method: "POST", token: keyless.ownerToken, body: { kind: "m3u", playlist_url: "http://x.example.test/p.m3u", epg_url: "http://x.example.test/epg.xml" } });
   assert.equal(r.status, 412); assert.equal(r.body.code, "no_line_key");
 });
 
@@ -135,7 +135,7 @@ test("plans and paid time: device limit follows the plan, payments count once, o
 test("deleting a subscribed account removes its plan and frees its line", async () => {
   const f = on(fixture());
   const signed = await signup(f, "leaver"); const id = signed.body.user.id;
-  const line = await f.request("/admin/subscription-lines", { method: "POST", token: f.ownerToken, body: { user_id: id, kind: "m3u", playlist_url: "http://x.example.test/p.m3u" } });
+  const line = await f.request("/admin/subscription-lines", { method: "POST", token: f.ownerToken, body: { user_id: id, kind: "m3u", playlist_url: "http://x.example.test/p.m3u", epg_url: "http://x.example.test/epg.xml" } });
   const gone = await f.request("/me", { method: "DELETE", token: signed.body.token, body: { confirmation: "please cancel me", password: PASSWORD } });
   assert.equal(gone.status, 200);
   assert.equal(f.db.prepare("SELECT COUNT(*) c FROM sub_accounts WHERE user_id=?").get(id).c, 0);

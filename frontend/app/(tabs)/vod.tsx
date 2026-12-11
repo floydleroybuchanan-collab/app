@@ -5,6 +5,8 @@ import { PurpleTvShell, usePurpleTvDrawer } from "@/src/components/PurpleTvShell
 import { stopAllPlaybackSessions } from "@/src/core/playbackSession";
 import { usePhoneUi } from "@/src/utils/tvLayout";
 import { useActiveProfile } from "@/src/core/profiles";
+import { canUse, useEntitlements } from "@/src/core/entitlements";
+import { PlanLock } from "@/src/components/PlanLock";
 import { requestNativeFocusWithRetry } from "@/src/utils/tvFocus";
 
 const NativeVod = requireNativeComponent<{ style?: any; startSection?: string; phone?: boolean }>("CharmVodSurface");
@@ -25,6 +27,7 @@ const VOD_TITLE_LINK = /^(movie|tv_show):[^\s]{1,300}$/;
 export default function VideoOnDemandScreen() {
   const phoneUi = usePhoneUi();
   const profile = useActiveProfile();
+  const planAllowsVod = canUse(useEntitlements(), "vod");
   // "pane", not "screen": React Navigation strips params.screen as a nested-route key.
   const { section, pane } = useLocalSearchParams<{ section?: string; pane?: string }>();
   const { closeDrawer, openDrawer, focusIconRail } = usePurpleTvDrawer();
@@ -119,6 +122,9 @@ export default function VideoOnDemandScreen() {
             <Text style={styles.message}>Video OnDemand is turned off on {profile.name}&apos;s profile.</Text>
             <Text style={styles.hint}>A parent can change this in Settings, Profiles.</Text>
           </View>
+        ) : !planAllowsVod ? (
+          // Not in this account's plan: the native surface never mounts.
+          <PlanLock feature="Video OnDemand" testID="vod-plan-lock" />
         ) : Platform.OS === "android" && !mountError ? (
           // Expo Tabs detach inactive screens, so the native view mounts on attach
           // and tears down on detach without waiting for another JS render.

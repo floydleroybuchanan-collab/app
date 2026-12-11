@@ -70,6 +70,15 @@ class CharmProfileModule(private val context: ReactApplicationContext) :
     promise.resolve(true)
   }
 
+  /**
+   * A per-app device key (Android's ANDROID_ID, different for every app and
+   * signing key) so one TV gets one free trial. The account service stores
+   * only a hash of it.
+   */
+  @ReactMethod(isBlockingSynchronousMethod = true)
+  fun trialDeviceIdSync(): String =
+    runCatching { android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID) }.getOrNull().orEmpty()
+
   /** A parent PIN recovery code such as "K7QF-29XM" (no 0/O or 1/I), from the secure random source. */
   @ReactMethod
   fun recoveryCode(promise: Promise) {

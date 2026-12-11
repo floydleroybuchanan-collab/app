@@ -39,6 +39,7 @@ import {
   type VodGenre,
 } from "@/src/core/profiles";
 import { fonts, glass, glassFocus, tvColors, ph } from "@/src/theme";
+import { profileLimit, useEntitlements } from "@/src/core/entitlements";
 
 type Draft = { id: string; isNew: boolean; name: string; kids: boolean; avatar: Avatar; rules: ProfileRules };
 type PinStep = null | { mode: "change" | "create" | "remove"; stage: "current" | "new" | "confirm"; first?: string; retry?: boolean; then?: () => void };
@@ -103,14 +104,20 @@ export default function ProfilesScreen() {
   }, [draft, leaveEditor, pinStep, router]);
   useTvBackHandler(back);
 
+  const allowedProfiles = profileLimit(useEntitlements(), MAX_PROFILES);
   const startNew = useCallback(() => {
-    if (profiles.length >= MAX_PROFILES) { setMessage(`You can have up to ${MAX_PROFILES} profiles. Delete one to add another.`); return; }
+    if (profiles.length >= allowedProfiles) {
+      setMessage(allowedProfiles < MAX_PROFILES
+        ? `Your plan includes ${allowedProfiles} profile${allowedProfiles === 1 ? "" : "s"}. Choose a bigger plan in Settings → Account → Plans & Upgrade to add more.`
+        : `You can have up to ${MAX_PROFILES} profiles. Delete one to add another.`);
+      return;
+    }
     const next: Draft = { id: newProfileId(profiles), isNew: true, name: "", kids: false, avatar: { kind: "builtin", id: "woman_1" }, rules: defaultRules(false) };
     originalRef.current = next;
     setDraft(next);
     setMessage(null);
     scrollRef.current?.scrollTo({ y: 0, animated: false });
-  }, [profiles]);
+  }, [allowedProfiles, profiles]);
 
   const edit = useCallback((profile: Profile) => {
     const next = draftOf(profile);

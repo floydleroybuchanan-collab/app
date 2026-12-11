@@ -373,6 +373,8 @@ function lineInput(body) {
   } else {
     const playlist = httpUrl(body.playlist_url);
     if (!playlist) fail("M3U lines need an http(s) playlist address.");
+    // The app only accepts a supplied playlist together with its guide.
+    if (!epg) fail("M3U lines need a guide (EPG) address too.");
     secret = { playlist_url: playlist.toString() };
   }
   const expires = body.expires_at === null || body.expires_at === undefined ? null : Math.floor(Number(body.expires_at));

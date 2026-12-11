@@ -234,7 +234,7 @@ function SettingsScreenContent() {
   const phoneUi = usePhoneUi();
   const router = useRouter();
   const { iconRailEntryTag } = useIconRailFocusBoundary();
-  const { user: accountUser, signOut, loadReferrals, createReferral, deleteReferral, cancelAccount } = useAuth();
+  const { user: accountUser, signOut, loadReferrals, createReferral, deleteReferral, cancelAccount, entitlements } = useAuth();
   const {
     channels,
     favorites,
@@ -1289,6 +1289,12 @@ function SettingsScreenContent() {
                 <InfoRow label="Account time remaining" value={formatTimeRemaining(accountUser?.expires_at)} />
                 <InfoRow label="Simultaneous sessions" value={accountUser?.max_sessions != null ? String(accountUser.max_sessions) : "Managed by account"} />
                 <Text style={styles.help}>Session limits and expired or revoked access are enforced by the Charming MediaLab account service.</Text>
+                {entitlements.enabled ? (
+                  <>
+                    <InfoRow label="Plan" value={entitlements.plan?.name || "Free"} />
+                    <Action label="Plans & Upgrade" icon="sparkles-outline" onPress={() => router.push("/upgrade" as any)} />
+                  </>
+                ) : null}
                 <Action label="Sign Out" icon="log-out-outline" onPress={() => void signOut()} />
                 <View style={styles.divider} />
                 <Text style={styles.dangerTitle}>Permanently cancel account</Text>
