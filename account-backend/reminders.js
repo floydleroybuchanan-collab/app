@@ -1,7 +1,8 @@
 // Renewal reminders (only while SUBSCRIPTIONS=on).
 //
-// Mr. Charm messages a customer 7 days and 2 days before their plan ends
-// (trials, which are short, only get the 2-day one). Each reminder is sent at
+// Mr. Charm messages a customer 7 days and 2 days before their plan ends, and
+// once more on the last day (trials, which are short, get the 2-day and
+// last-day ones). The app shows the same reminders when it opens. Each reminder is sent at
 // most once per plan end date, so a renewal (which moves the end date) starts
 // fresh and nothing is ever sent twice. The owner can also send one by hand
 // from the admin panel (at most once an hour per customer).
@@ -23,7 +24,9 @@ const dayText = (at) => new Date(at * 1000).toISOString().slice(0, 10);
 export function reminderText(account, supportLinks = {}) {
   const left = Math.max(1, Math.ceil((Number(account.paid_until) - now()) / DAY));
   const when = `in ${left} day${left === 1 ? "" : "s"} (${dayText(Number(account.paid_until))})`;
-  const intro = account.status === "trial" ? `Your free trial ends ${when}.`
+  const lastDay = Number(account.paid_until) - now() <= DAY;
+  const intro = lastDay ? `Last day: your ${account.status === "trial" ? "free trial" : account.status === "legacy" ? "membership" : (account.plan_name || "Charming MediaLab") + " plan"} ends within 24 hours (${new Date(Number(account.paid_until) * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC).`
+    : account.status === "trial" ? `Your free trial ends ${when}.`
     : account.status === "legacy" ? `Your Charming MediaLab membership ends ${when}.`
     : `Your ${account.plan_name || "Charming MediaLab"} plan ends ${when}.`;
   const how = account.status === "trial"
@@ -61,14 +64,15 @@ export async function sendRenewalReminders(env, limit = 25) {
   for (const account of await candidates(env, at, limit * 4)) {
     if (count >= limit) break;
     const left = Number(account.paid_until) - at;
-    const kind = left <= 2 * DAY ? "2d" : account.status === "trial" ? null : "7d";
+    const kind = left <= DAY ? "1d" : left <= 2 * DAY ? "2d" : account.status === "trial" ? null : "7d";
     if (!kind) continue;
     // Claim first: two runs at once can never both send it.
     const claimed = await run(env, "INSERT OR IGNORE INTO sub_reminders(user_id,until_at,kind,sent_at,delivered) VALUES(?1,?2,?3,?4,0)",
       [account.user_id, account.paid_until, kind, at]);
     if (!Number(claimed?.meta?.changes || 0)) continue;
-    // A 2-day reminder replaces a 7-day one that never went out.
-    if (kind === "2d") await run(env, "INSERT OR IGNORE INTO sub_reminders(user_id,until_at,kind,sent_at,delivered) VALUES(?1,?2,'7d',?3,0)", [account.user_id, account.paid_until, at]);
+    // A later reminder replaces earlier ones that never went out.
+    for (const earlier of kind === "1d" ? ["2d", "7d"] : kind === "2d" ? ["7d"] : [])
+      await run(env, "INSERT OR IGNORE INTO sub_reminders(user_id,until_at,kind,sent_at,delivered) VALUES(?1,?2,?3,?4,0)", [account.user_id, account.paid_until, earlier, at]);
     const delivered = await deliver(env, account.user_id, reminderText(account, links));
     await run(env, "UPDATE sub_reminders SET delivered=?4 WHERE user_id=?1 AND until_at=?2 AND kind=?3", [account.user_id, account.paid_until, kind, delivered]);
     count++;

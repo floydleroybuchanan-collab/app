@@ -5,7 +5,9 @@
 // also sets up the ways to pay here. Uses the shared helpers in panel.js and
 // money()/table() from plans.js.
 let payTab = "submitted", paySearch = "", proofUrls = [];
-const ORDER_STATUS = { open: "Waiting for payment", submitted: "Needs checking", approved: "Approved", rejected: "Rejected", expired: "Expired", canceled: "Canceled" };
+const ORDER_STATUS = { open: "Waiting for payment", submitted: "Needs checking", approved: "Approved", rejected: "Rejected", expired: "Expired", canceled: "Canceled", reversed: "Reversed (time removed)" };
+// Only the owner sees amounts; admins see the plan, length, method and status.
+const amountText = (o) => (o.amount_hidden ? "Paid with " + o.method_name : money(o.amount_cents, o.currency) + " by " + o.method_name);
 const METHOD_KIND_TEXT = { manual: "Other", crypto: "Crypto", card: "Card", bank: "Bank transfer", wallet: "Online wallet" };
 
 function forgetProofImages() { proofUrls.forEach((u) => URL.revokeObjectURL(u)); proofUrls = []; }
@@ -38,7 +40,7 @@ async function loadPayments() {
   forgetProofImages();
   const section = heading("Payment proofs", "Customers who paid an invoice by hand. Check the money really arrived in your account before approving: screenshots and transaction IDs can be faked.");
   const tabs = el("div", undefined, "bot-tabs");
-  for (const [id, label] of [["submitted", "Needs checking"], ["open", "Waiting for payment"], ["approved", "Approved"], ["rejected", "Rejected"], ["expired", "Expired"], ["all", "All"], ["methods", "Ways to pay"]]) {
+  for (const [id, label] of [["submitted", "Needs checking"], ["open", "Waiting for payment"], ["approved", "Approved"], ["rejected", "Rejected"], ["expired", "Expired"], ["reversed", "Reversed"], ["all", "All"], ["methods", "Ways to pay"]]) {
     const b = button(label, async () => { payTab = id; await loadPayments(); });
     b.setAttribute("aria-current", payTab === id ? "page" : "false");
     tabs.append(b);
@@ -59,7 +61,7 @@ async function loadPayments() {
     proof.append(el("small", (o.txn_id ? "Txn " + o.txn_id : "No transaction ID") + (o.proofs ? " · " + o.proofs + " screenshot(s)" : "")));
     const checks = o.duplicate_txn ? badge("Txn ID used before") : el("span", o.txn_id ? "Txn ID unique" : "—");
     if (o.duplicate_txn) checks.className = "badge disabled";
-    return [cell(o.reference, date(o.submitted_at || o.created_at)), o.username, cell(o.plan_name + " · " + o.months + " months", money(o.amount_cents, o.currency) + " by " + o.method_name),
+    return [cell(o.reference, date(o.submitted_at || o.created_at)), o.username, cell(o.plan_name + " · " + o.months + " months", amountText(o)),
       proof, checks, cell(ORDER_STATUS[o.status] || o.status, o.decision_note || ""), button(["open", "submitted", "expired"].includes(o.status) ? "Check" : "Details", () => orderDetails(o.reference), ["submitted"].includes(o.status) ? "primary" : undefined)];
   });
 }
@@ -70,7 +72,7 @@ async function orderDetails(reference) {
   const body = openDialog(reference, (ORDER_STATUS[o.status] || o.status) + (o.decided_by ? " by " + o.decided_by : ""));
   const facts = el("div", undefined, "callout");
   for (const [k, v] of [["Customer", data.user ? data.user.username + " (" + data.user.email + ")" : "Deleted account"], ["Plan", o.plan_name + ", " + o.months + " months"],
-    ["Amount to look for", money(o.amount_cents, o.currency) + " by " + o.method_name], ["Transaction ID", o.txn_id || "Not given"], ["Customer note", o.customer_note || "—"],
+    o.amount_hidden ? ["Paid with", o.method_name] : ["Amount to look for", money(o.amount_cents, o.currency) + " by " + o.method_name], ["Transaction ID", o.txn_id || "Not given"], ["Customer note", o.customer_note || "—"],
     ["Invoice made", date(o.created_at)], ["Customer said paid", date(o.submitted_at)], ["Invoice expires", date(o.expires_at)], ...(o.decision_note ? [["Decision note", o.decision_note]] : [])]) {
     const p = el("p"); p.append(el("strong", k + ": "), document.createTextNode(v)); facts.append(p);
   }
@@ -95,7 +97,18 @@ async function orderDetails(reference) {
   body.append(shots);
   if (data.history.length) {
     body.append(el("h3", "This customer's other invoices"));
-    body.append(el("p", data.history.map((h) => h.reference + " · " + h.plan_name + " · " + money(h.amount_cents, h.currency) + " · " + (ORDER_STATUS[h.status] || h.status)).join("\n"), "muted"));
+    body.append(el("p", data.history.map((h) => h.reference + " · " + h.plan_name + " · " + (h.amount_hidden ? "" : money(h.amount_cents, h.currency) + " · ") + (ORDER_STATUS[h.status] || h.status)).join("\n"), "muted"));
+  }
+  // Undo: a payment rejected by mistake goes back to "needs checking"; the owner can reverse an approval.
+  if (o.status === "rejected") body.append(el("h3", "Rejected by mistake?"), button("Reopen for checking", async () => { await api("/admin/orders/" + reference + "/reopen", "POST", {}); await saved(reference + " is back in Needs checking."); }));
+  if (o.status === "approved" && admin.is_owner) {
+    body.append(el("h3", "Reverse this payment"), el("p", "Use this if the money was pulled back (chargeback), refunded, or approved by mistake. The plan time it added is taken back.", "muted"));
+    const reverse = form(body, async (f) => {
+      await api("/admin/orders/" + reference + "/reverse", "POST", { reason: f.elements.reason.value });
+      await saved(reference + " reversed. The time it added was removed.");
+    });
+    field(reverse, "Reason (kept in the history)", "reason", "", "text", { required: true, minLength: 3, maxLength: 300, placeholder: "Chargeback from the bank" });
+    const row = el("div", undefined, "form-actions"), b = el("button", "Reverse payment", "danger"); b.type = "submit"; row.append(b); reverse.append(row);
   }
   if (!["open", "submitted", "expired"].includes(o.status)) return;
   body.append(el("h3", "Approve"));
@@ -103,7 +116,8 @@ async function orderDetails(reference) {
     await api("/admin/orders/" + reference + "/approve", "POST", { confirmed: f.elements.confirmed.checked, note: f.elements.note.value });
     forgetProofImages(); await saved(reference + " approved. The plan is on and the customer was told.");
   });
-  const confirm = check(approve, `I opened my ${o.method_name} account and saw ${money(o.amount_cents, o.currency)} arrive. I am not going by the screenshot alone.`, "confirmed");
+  const confirm = check(approve, o.amount_hidden ? "The owner confirmed this payment arrived in their account. I am not going by the screenshot alone."
+    : `I opened my ${o.method_name} account and saw ${money(o.amount_cents, o.currency)} arrive. I am not going by the screenshot alone.`, "confirmed");
   confirm.required = true;
   field(approve, "Note (only admins see it)", "note", "", "text", { maxLength: 300 });
   submit(approve, "Approve and turn the plan on");

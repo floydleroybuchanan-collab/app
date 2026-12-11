@@ -41,12 +41,15 @@ export function txnFrom(text, reference) {
   return words.length === 1 ? words[0] : null;
 }
 
-async function askApprove(env, chat, reference) {
+async function askApprove(env, chat, reference, approver) {
   const o = await q(env, "SELECT o.*,u.username FROM sub_orders o LEFT JOIN users u ON u.id=o.user_id WHERE o.reference=?1", reference).first();
   if (!o) return say(env, chat, "Invoice " + reference + " was not found.");
   if (!["open", "submitted", "expired"].includes(o.status)) return say(env, chat, `${reference} is already ${o.status}.`);
-  return say(env, chat, `Before approving ${reference}:\n\nOpen your ${o.method_name} account and check that ${money(o.amount_cents, o.currency)} really arrived` +
-    `${o.txn_id ? " (transaction " + o.txn_id + ")" : ""} for ${o.username || "this customer"}. Screenshots can be edited, so only trust the money in your account.\n\nDid the money arrive?`,
+  // Only the owner sees amounts; admins approve once the owner confirmed the money arrived.
+  const check = approver?.is_owner
+    ? `Open your ${o.method_name} account and check that ${money(o.amount_cents, o.currency)} really arrived${o.txn_id ? " (transaction " + o.txn_id + ")" : ""} for ${o.username || "this customer"}. Screenshots can be edited, so only trust the money in your account.\n\nDid the money arrive?`
+    : `${o.plan_name} for ${o.months} months, paid with ${o.method_name}${o.txn_id ? " (transaction " + o.txn_id + ")" : ""} by ${o.username || "this customer"}. Only approve once the owner has confirmed the money arrived: screenshots can be edited.\n\nHas the owner confirmed it?`;
+  return say(env, chat, `Before approving ${reference}:\n\n${check}`,
   [[["Yes, money received: activate", "pay:yes:" + reference]], [["Not yet", "pay:wait:" + reference]]]);
 }
 
@@ -54,15 +57,16 @@ async function staffCommand(env, chat, approver, text) {
   const [word, ...args] = text.trim().split(/\s+/);
   const command = word.toLowerCase().replace(/@\w+$/, "");
   if (command === "/orders") {
+    const withMoney = Number(approver.is_owner) === 1;
     const list = await rows(env, `SELECT o.*,u.username,(SELECT COUNT(*) FROM sub_order_proofs p WHERE p.order_id=o.id) AS proofs FROM sub_orders o
       LEFT JOIN users u ON u.id=o.user_id WHERE o.status='submitted' ORDER BY o.submitted_at LIMIT 10`);
     if (!list.length) return say(env, chat, "No payments are waiting to be checked.");
-    return say(env, chat, "Payments waiting to be checked\n\n" + list.map((o) => `${o.reference} · ${o.username || "?"} · ${o.plan_name} · ${money(o.amount_cents, o.currency)} by ${o.method_name}\nTransaction: ${o.txn_id || "none"} · Screenshots: ${o.proofs}`).join("\n\n"),
+    return say(env, chat, "Payments waiting to be checked\n\n" + list.map((o) => `${o.reference} · ${o.username || "?"} · ${o.plan_name}, ${o.months} months · ${withMoney ? money(o.amount_cents, o.currency) + " " : ""}by ${o.method_name}\nTransaction: ${o.txn_id || "none"} · Screenshots: ${o.proofs}`).join("\n\n"),
       list.map((o) => [["Approve " + o.reference, "pay:ok:" + o.reference], ["Reject", "pay:no:" + o.reference]]));
   }
   if (command === "/approve") {
     const ref = findReference(args.join(" "));
-    return ref ? askApprove(env, chat, ref) : say(env, chat, "Use /approve CM-XXXX-XXXXXX");
+    return ref ? askApprove(env, chat, ref, approver) : say(env, chat, "Use /approve CM-XXXX-XXXXXX");
   }
   if (command === "/reject") {
     const ref = findReference(args.slice(0, 3).join(" "));
@@ -109,7 +113,7 @@ export async function paymentUpdate(env, id, update, message, text, callback, pr
     const [, action, ref] = data.split(":");
     const approver = await approverForTelegram(env, id);
     if (!approver) { await say(env, chat, "Only the owner and Admins allowed to check payments can do this. Link your admin account to Mr. Charm first."); return true; }
-    if (action === "ok") await askApprove(env, chat, ref);
+    if (action === "ok") await askApprove(env, chat, ref, approver);
     else if (action === "yes") await decide(env, chat, () => approveOrder(env, ref, approver.id, { confirmed: true, note: "Approved in Telegram by " + approver.username }),
       `${ref} approved by ${approver.username}. The plan is on and the customer was told.`, (r) => ` Paid until ${date(r.paid_until)}.`);
     else if (action === "wait") await say(env, chat, `Nothing changed for ${ref}. Approve it once you see the money in your account.`);

@@ -28,14 +28,14 @@ test("with the switch off nothing changes: no plans, no sign-up, shared sources 
   assert.equal(await sweepSubscriptions(f.env), 0);
 });
 
-test("accounts from before the switch keep everything as legacy members", async () => {
-  const f = on(fixture()); const u = f.user("viewer");
+test("at switch-on every customer account starts on the free plan; admins keep everything", async () => {
+  const f = on(fixture()); f.user("viewer", { created_at: NOW() - 300 * DAY });
   const ent = (await f.request("/me/entitlements", { token: f.token("viewer") })).body.entitlements;
-  assert.equal(ent.enabled, true); assert.equal(ent.status, "legacy");
-  assert.ok(ent.features.includes("supplied_channels") && ent.features.includes("vod"));
-  assert.equal(ent.paid_until, u.expires_at);
-  assert.equal(ent.trial.available, false);
-  assert.equal((await f.request("/content/access", { token: f.token("viewer") })).status, 200);
+  assert.equal(ent.enabled, true); assert.equal(ent.status, "free"); assert.deepEqual(ent.features, ["free_channels"]);
+  assert.equal(ent.trial.available, true, "existing customers can still take the free trial");
+  const admin = (await f.request("/me/entitlements", { token: f.ownerToken })).body.entitlements;
+  assert.equal(admin.status, "legacy"); assert.ok(admin.features.includes("supplied_channels") && admin.features.includes("vod"));
+  assert.equal((await f.request("/content/access", { token: f.ownerToken })).status, 200);
 });
 
 test("open sign-up gives the free tier: no supplied channels, one device, and is rate limited", async () => {
@@ -212,8 +212,8 @@ test("the owner overview and account search", async () => {
 test("invite-only: a new invitee starts free with no end date, and time running out never deletes an account", async () => {
   const f = on(fixture(), { OPEN_SIGNUP: "off" });
   const old = f.user("oldmember", { created_at: NOW() - 30 * DAY, expires_at: NOW() + 10 * DAY });
-  // Paid plans are switched on now; the old member stays a legacy member.
-  assert.equal((await f.request("/me/entitlements", { token: f.token("oldmember") })).body.entitlements.status, "legacy");
+  // Paid plans are switched on now: the existing customer is on the free plan too.
+  assert.equal((await f.request("/me/entitlements", { token: f.token("oldmember") })).body.entitlements.status, "free");
   const code = (await f.invite(f.ownerToken, { account_duration_days: 90 })).body.invite.invite_code;
   const reg = await f.request("/auth/register", { method: "POST", body: { invite_code: code, username: "newbie", email: "newbie@example.test", password: PASSWORD } });
   assert.equal(reg.status, 201);
@@ -222,12 +222,7 @@ test("invite-only: a new invitee starts free with no end date, and time running 
   assert.equal(ent.status, "free"); assert.equal(ent.trial.available, true);
   assert.equal((await f.request("/auth/signup", { method: "POST", body: { username: "walkin", email: "w@example.test", password: PASSWORD } })).status, 404, "no sign-up without an invite");
 
-  // Extending a legacy member in Users → Manage moves their plan end too.
-  const later = NOW() + 40 * DAY;
-  assert.equal((await f.request("/admin/users/" + old.id, { method: "PATCH", token: f.ownerToken, body: { expires_at: later } })).status, 200);
-  assert.equal(f.db.prepare("SELECT paid_until FROM sub_accounts WHERE user_id=?").get(old.id).paid_until, later);
-
-  // Their time runs out: they drop to free and keep the account.
+  // Their old account end date passes: they stay free and keep the account.
   f.db.prepare("UPDATE users SET expires_at=? WHERE id=?").run(NOW() - 5, old.id);
   await f.request("/me/entitlements", { token: reg.body.token }); // any request runs the clean-up
   const after = f.db.prepare("SELECT u.expires_at,s.status FROM users u JOIN sub_accounts s ON s.user_id=u.id WHERE u.id=?").get(old.id);

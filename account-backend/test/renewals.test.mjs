@@ -41,8 +41,11 @@ test("renewal reminders go out 7 and 2 days before the end, once each, and start
   const t = await invited(f, "trialist"); link(f, t.id, "888");
   setUntil(f, t.id, "trial", NOW() + 6 * DAY);
   assert.equal(await sendRenewalReminders(f.env), 0);
-  setUntil(f, t.id, "trial", NOW() + DAY);
-  assert.equal(await sendRenewalReminders(f.env), 1); assert.match(texts(f, "888")[0], /free trial ends in 1 day/);
+  setUntil(f, t.id, "trial", NOW() + 40 * 3600);
+  assert.equal(await sendRenewalReminders(f.env), 1); assert.match(texts(f, "888")[0], /free trial ends in 2 days/);
+  setUntil(f, t.id, "trial", NOW() + 20 * 3600);
+  assert.equal(await sendRenewalReminders(f.env), 1); assert.match(texts(f, "888")[1], /Last day: your free trial ends within 24 hours/);
+  assert.equal(await sendRenewalReminders(f.env), 0, "the last-day reminder goes once");
 
   // Paid plans off: nothing is sent.
   f.env.SUBSCRIPTIONS = "off"; setUntil(f, t.id, "active", NOW() + 3 * DAY);
@@ -128,4 +131,37 @@ test("update required: old apps get no channels but still get the update notice;
   assert.equal(old.content.app_policy.update.version_code, 2800, "the old app still shows the update popup");
   assert.deepEqual((await ask(2701)).content.sources, []);
   assert.equal((await ask(2800)).content.sources.length, 2);
+});
+
+test("only the owner sees money amounts; admins see the customer, tier, length and status", async () => {
+  const f = setup();
+  const m = (await f.request("/admin/payment-methods", { method: "POST", token: f.ownerToken, body: { name: "Skrill", details: "a@x.test" } })).body.id;
+  const checker = await f.staff("checker", { can_approve_payments: 1 });
+  f.db.prepare("INSERT INTO bot_members(telegram_id,name,username,status,updated_at,account_id,dm_started) VALUES('666','Checker','checker','member',?,?,1)").run(NOW(), checker.id);
+  const c = await invited(f, "buyer");
+  const o = (await f.request("/orders", { method: "POST", token: c.token, body: { plan_id: "tier3", method_id: m } })).body.order;
+  f.sent.length = 0;
+  await f.request(`/orders/${o.reference}/paid`, { method: "POST", token: c.token, body: { txn_id: "SK-4242" } });
+  const ownerAlert = texts(f, "555")[0], staffAlert = texts(f, "666")[0];
+  assert.match(ownerAlert, /Amount: \$56\.00 by Skrill/);
+  assert.doesNotMatch(staffAlert, /\$|56/); assert.match(staffAlert, /Fourplay \(9 months\)/); assert.match(staffAlert, /owner has confirmed/);
+
+  const staffList = (await f.request("/admin/orders", { token: checker.token })).body;
+  assert.equal(staffList.can_see_money, false);
+  assert.equal(staffList.orders[0].amount_cents, undefined); assert.equal(staffList.orders[0].download_path, undefined); assert.equal(staffList.orders[0].months, 9);
+  const staffDetails = (await f.request(`/admin/orders/${o.reference}`, { token: checker.token })).body;
+  assert.equal(staffDetails.order.amount_cents, undefined); assert.equal(staffDetails.order.status, "submitted");
+  assert.equal((await f.request("/admin/orders", { token: f.ownerToken })).body.orders[0].amount_cents, 5600);
+});
+
+test("the app hears about a payment decision too (not only Telegram)", async () => {
+  const f = setup();
+  const m = (await f.request("/admin/payment-methods", { method: "POST", token: f.ownerToken, body: { name: "Skrill" } })).body.id;
+  const c = await invited(f, "notg");
+  const o = (await f.request("/orders", { method: "POST", token: c.token, body: { plan_id: "tier1", method_id: m } })).body.order;
+  assert.equal((await f.request("/me/entitlements", { token: c.token })).body.entitlements.latest_payment, null);
+  await f.request(`/orders/${o.reference}/paid`, { method: "POST", token: c.token, body: { txn_id: "TX-1111" } });
+  await f.request(`/admin/orders/${o.reference}/reject`, { method: "POST", token: f.ownerToken, body: { reason: "Nothing arrived" } });
+  const latest = (await f.request("/me/entitlements", { token: c.token })).body.entitlements.latest_payment;
+  assert.equal(latest.reference, o.reference); assert.equal(latest.status, "rejected"); assert.equal(latest.note, "Nothing arrived");
 });

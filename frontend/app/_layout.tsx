@@ -1,6 +1,7 @@
 import "@/src/utils/tvRuntime";
 import { Stack, usePathname, useRouter } from "expo-router";
 import { AppUpdateNotice } from "@/src/components/AppUpdateNotice";
+import { AccountNotices } from "@/src/components/AccountNotices";
 import * as SplashScreen from "expo-splash-screen";
 import * as Notifications from "expo-notifications";
 import React, { useEffect } from "react";
@@ -182,6 +183,7 @@ export default function RootLayout() {
                     <StartScreenRedirect />
                     <ProfilesPageOpener />
                     <AppUpdateNotice />
+                    <AccountNotices />
                     <ErrorBoundary>
                       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "#070711" } }}>
                         <Stack.Screen name="(tabs)" />

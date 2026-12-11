@@ -35,7 +35,7 @@ async function loadPlans() {
   const ticket = generation;
   const section = heading("Plans & Lines", "Free tier, 7-day trial, paid plans, reseller lines and gift codes. Owner only.");
   const tabs = el("div", undefined, "bot-tabs");
-  for (const [id, label] of [["overview", "Overview"], ["lines", "Lines"], ["tasks", "To-do"], ["subscriptions", "Subscriptions"], ["plans", "Plans"], ["codes", "Gift codes"]]) {
+  for (const [id, label] of [["overview", "Overview"], ["lines", "Lines"], ["tasks", "To-do"], ["subscriptions", "Subscriptions"], ["plans", "Plans"], ["codes", "Gift codes"], ["money", "Money"]]) {
     const b = button(label, async () => { plansTab = id; await loadPlans(); });
     b.setAttribute("aria-current", plansTab === id ? "page" : "false");
     if (plansTab === id) b.classList.add("primary");
@@ -43,7 +43,7 @@ async function loadPlans() {
   }
   section.append(tabs);
   const body = el("div"); section.append(body);
-  const views = { overview: plansOverview, lines: plansLines, tasks: plansTasks, subscriptions: plansSubscriptions, plans: plansEdit, codes: plansCodes };
+  const views = { overview: plansOverview, lines: plansLines, tasks: plansTasks, subscriptions: plansSubscriptions, plans: plansEdit, codes: plansCodes, money: plansMoney };
   await views[plansTab](body, ticket);
 }
 
@@ -64,11 +64,12 @@ async function plansOverview(body, ticket) {
   ]) { const p = el("p"); p.append(badge(ok ? "active" : "disabled"), document.createTextNode(` ${label}: ${text}`)); box.append(p); }
   body.append(box);
   const stats = el("div", undefined, "stats");
-  const tiles = [["free", "Free accounts"], ["trial", "On a trial"], ["active", "Paid"], ["legacy", "Members from before plans"], ["not_checked_in", "Not signed in since switch-on"]];
+  const tiles = [["free", "Free accounts"], ["trial", "On a trial"], ["active", "Paid"], ["legacy", "Admins (full access)"], ["not_checked_in", "Not signed in since switch-on"]];
   for (const [key, label] of tiles) { const tile = el("div", undefined, "card stat"); tile.append(el("strong", String(data.accounts[key] || 0)), el("span", label)); stats.append(tile); }
   for (const [value, label] of [[data.expiring7, "Trials and plans ending within 7 days"], [data.open_tasks, "Open line tasks (To-do)"], [data.unused_codes, "Unused gift codes"]]) {
     const tile = el("div", undefined, "card stat"); tile.append(el("strong", String(value)), el("span", label)); stats.append(tile);
   }
+  if (data.expiring7) body.append(stats, button("See who is ending this week and remind them", async () => { subStatus = "expiring7"; plansTab = "subscriptions"; await loadPlans(); }, "primary"));
   body.append(stats, el("h2", "Lines"));
   table(body, ["Kind", "Status", "Lines", "Connections"], data.lines, (r) => [r.role === "free" ? "Free tier" : "Customer", badge(r.status), r.count, r.connections]);
   body.append(button("Refresh", () => loadPlans()));
@@ -201,18 +202,24 @@ function addTimeDialog(u, plans) {
 async function plansSubscriptions(body, ticket) {
   const [data, plans] = await Promise.all([api("/admin/subscriptions?status=" + subStatus), plansList()]); if (ticket !== generation) return;
   const bar = el("div", undefined, "toolbar");
-  const status = select(bar, "Show", "status", [["all", "Everyone"], ["free", "Free"], ["trial", "On a trial"], ["active", "Paid"], ["legacy", "Members from before plans"], ["expiring7", "Ending within 7 days"]], subStatus);
+  const status = select(bar, "Show", "status", [["all", "Everyone"], ["free", "Free"], ["trial", "On a trial"], ["active", "Paid"], ["legacy", "Admins (full access)"], ["expiring7", "Ending within 7 days"]], subStatus);
   status.addEventListener("change", () => { subStatus = status.value; run(() => loadPlans()); });
   bar.append(button("Add time to an account", () => { const b = openDialog("Add time", "Find the account first."); accountPicker(b, (u) => addTimeDialog(u, plans)); }, "primary"), button("Refresh", () => loadPlans()));
   body.append(bar);
-  table(body, ["Account", "Plan", "Status", "Ends", "Devices", "Own line", ""], data.subscriptions, (s) => {
+  table(body, ["Account", "Plan", "Status", "Ends", "Devices", "Reminded", ""], data.subscriptions, (s) => {
     const actions = el("div", undefined, "actions");
-    actions.append(button("Add time", () => addTimeDialog(s, plans)), button("Details", () => subscriptionDetails(s)));
+    actions.append(button("Add time", () => addTimeDialog(s, plans)), button("Change plan or end", () => changePlanDialog(s, plans)), button("Details", () => subscriptionDetails(s)));
+    if (s.paid_until && ["trial", "active", "legacy"].includes(s.status)) actions.append(button("Remind now", async () => {
+      const r = await api(`/admin/subscriptions/${s.id}/remind`, "POST", {});
+      message(r.delivered ? `Reminder sent to ${s.username} on Telegram. They also see it in the app.` : `${s.username} is not on Mr. Charm, so no Telegram message went out. They still see the reminder in the app.`);
+      await loadPlans();
+    }));
     if (["trial", "active"].includes(s.status)) actions.append(button("End plan", async () => {
       if (!confirm(`End ${s.username}'s plan now? They go back to the free plan.`)) return;
       await api(`/admin/subscriptions/${s.id}/end`, "POST"); message("Plan ended."); await loadPlans();
     }, "danger"));
-    return [cell(s.username, s.email), s.plan_name, badge(s.status), s.paid_until ? cell(remaining(s.paid_until), date(s.paid_until)) : "No end", s.max_sessions, s.active_lines ? "Yes" : "No", actions];
+    const reminded = s.last_reminder ? cell(date(s.last_reminder.sent_at), s.last_reminder.delivered ? "Telegram + app" : "App only") : cell("—", s.on_telegram ? "On Telegram" : "Not on Telegram");
+    return [cell(s.username, s.email), s.plan_name, badge(s.status), s.paid_until ? cell(remaining(s.paid_until), date(s.paid_until)) : "No end", s.max_sessions, reminded, actions];
   });
 }
 
@@ -290,4 +297,46 @@ async function plansCodes(body, ticket) {
     "••••-" + c.hint, c.plan_id, c.months, badge(c.status), c.note || "", date(c.created_at), c.used_at ? date(c.used_at) : "—",
     c.status === "unused" ? button("Disable", async () => { await api(`/admin/subscription-codes/${c.code_hash}/disable`, "POST"); message("Code disabled."); await loadPlans(); }, "danger") : "",
   ]);
+}
+
+/** Fix a mistake or a special case: another plan and/or an exact end date, with no payment recorded. */
+function changePlanDialog(s, plans) {
+  const body = openDialog("Change plan or end date: " + s.username, "Nothing is charged or recorded as paid. To take a customer back to free, use End plan.");
+  const f = form(body, async () => {
+    const payload = { plan_id: plan.value, note: note.value };
+    if (end.value) payload.paid_until = Math.floor(new Date(end.value + "T23:59:00Z").getTime() / 1000);
+    await api(`/admin/subscriptions/${s.id}/change`, "POST", payload);
+    await saved(`${s.username} updated.`);
+  });
+  const plan = select(f, "Plan", "plan_id", planOptions(plans), s.plan_id && s.plan_id !== "free" && s.plan_id !== "legacy" ? s.plan_id : undefined);
+  const end = field(f, "End date (leave empty to keep the current one)", "paid_until", s.paid_until ? new Date(s.paid_until * 1000).toISOString().slice(0, 10) : "", "date");
+  const note = field(f, "Note (kept in the history)", "note", "", "text", { maxLength: 200 });
+  submit(f, "Save change");
+}
+
+/** Owner only: money in by month and way of paying, and a spreadsheet of every payment. */
+async function plansMoney(body, ticket) {
+  const data = await api("/admin/subscription-money?months=12"); if (ticket !== generation) return;
+  body.append(el("p", "Payments recorded in the last 12 months. Refunded or reversed payments are listed separately and not counted in the total.", "muted"));
+  body.append(button("Download spreadsheet (CSV)", async () => {
+    const response = await fetch(API + "/admin/subscription-money.csv", { headers: { Authorization: "Bearer " + token } });
+    if (response.status === 401) clearSession();
+    if (!response.ok) throw new Error("The spreadsheet could not be made. Try again.");
+    const url = URL.createObjectURL(await response.blob()), a = el("a");
+    a.href = url; a.download = "Charming-MediaLab-payments-" + new Date().toISOString().slice(0, 10) + ".csv";
+    if (a.click) a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    message("Spreadsheet downloaded. It opens in Excel, Google Sheets or Numbers.");
+  }, "primary"));
+  const months = {};
+  for (const r of data.rows) {
+    const m = (months[r.month] ||= { paid: {}, refunded: {} });
+    const bucket = r.status === "paid" ? m.paid : m.refunded;
+    bucket[r.currency] = (bucket[r.currency] || 0) + r.cents;
+  }
+  const sum = (b) => Object.entries(b).map(([c, cents]) => money(cents, c)).join(" + ") || "—";
+  body.append(el("h2", "By month"));
+  table(body, ["Month", "Taken in", "Refunded or reversed"], Object.entries(months), ([month, m]) => [month, sum(m.paid), sum(m.refunded)]);
+  body.append(el("h2", "By month and way of paying"));
+  table(body, ["Month", "Paid with", "Payments", "Amount", "Status"], data.rows, (r) => [r.month, r.method, r.count, money(r.cents, r.currency), r.status === "paid" ? "Paid" : r.status]);
 }

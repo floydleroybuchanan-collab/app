@@ -121,3 +121,45 @@ Mr. Charm commands for approvers (private chat): `/orders`, `/approve REF`, `/re
 ## Still to do
 - Automatic payment providers (Skrill, Revolut Business, card, crypto) that approve by themselves.
 - A reseller-API adapter once the reseller is chosen.
+
+## Launch day (paid version)
+1. Release the new app (2.8) and note its Android version code.
+2. Apply migrations 0009 and 0010, then deploy the account Worker and the admin panel.
+3. Admin panel → App controls: set the update notice to the new version code, message and
+   download page, and tick **Required**. Apps older than that version now get no channels
+   and keep showing the update notice; nobody is signed out, and channels come back as soon
+   as they update. Add the WhatsApp (and Telegram) support link here too.
+4. Set plans, prices, ways to pay and the free-tier line in the panel.
+5. Set `SUBSCRIPTIONS=on`. Every customer account (existing ones too) starts on the free
+   plan; admin accounts keep full access. New customers still join with an invitation from
+   Mr. Charm (`OPEN_SIGNUP` stays off), start free, and have no account end date: with paid
+   plans on, time running out drops an account to free instead of deleting it.
+
+## Reminders and messages, both ways
+- Plan ending: 7 days, 2 days and the last day before (trials: 2 days and the last day).
+  Mr. Charm sends each once per end date, and the app shows the same reminder once when it
+  opens, with a Renew button. Customers who left Telegram still get the in-app one.
+- Payment confirmed / not confirmed / reversed: Mr. Charm message and an in-app popup.
+- Owner panel: Plans & Lines → Subscriptions → "Ending within 7 days" with **Remind now**
+  (at most once an hour per customer) and when each was last reminded (Telegram + app, or app only).
+
+## Who sees money
+Only the owner sees amounts (Payment proofs, Money page, invoice copies, Mr. Charm alerts).
+Admins with "Check payment proofs" see the customer, tier, length, method, transaction ID,
+screenshots and status, and approve only once the owner confirmed the money arrived.
+Screenshots themselves may show an amount.
+
+## Undo and adjust (panel)
+Reopen a rejected payment · Reverse an approved payment (owner; takes the time back) ·
+Change a customer's plan or exact end date · End plan · Add time · Remind now.
+Customers can switch the payment method on an unpaid invoice (same reference).
+
+## Fire TV checklist (after the APK is built)
+- Settings → Plans & Upgrade → Pay for a plan opens; the remote reaches every plan card.
+- Pick a plan and a way to pay; the invoice shows the reference, amount and both QR codes.
+- Type a transaction ID with the on-screen keyboard; "I have paid" works and the status changes.
+- Change payment method and Cancel invoice work; Back returns step by step.
+- Scan the download QR with a phone: the page opens and each format downloads.
+- With a test plan ending within 7 days, the reminder popup appears once on Home.
+- With App controls → Required set above the installed version, channels disappear and the
+  update notice has no "Later" button; after updating, channels come back.

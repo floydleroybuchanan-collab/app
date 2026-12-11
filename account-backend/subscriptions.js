@@ -5,9 +5,9 @@
 // /me/entitlements answers { enabled: false } (the app then unlocks everything,
 // exactly like 2.7.1) and every other customer route answers 404.
 //
-// Accounts that existed before subscriptions were switched on become "legacy"
-// members with every feature until their existing account expiry, so turning
-// the switch on never takes anything away from a current customer.
+// When the switch is turned on, every customer account (existing ones too)
+// starts on the free plan. Admin accounts are "legacy" members with every
+// feature until their own account end date.
 
 import { lastReminders, remindNow } from "./reminders.js";
 
@@ -73,14 +73,16 @@ export async function plansStartedAt(env) {
 }
 
 /**
- * The subscription row for a viewer; created on first use. Accounts made
- * before paid plans were switched on become legacy members (everything until
- * their account's own end date); anyone newer starts on the free plan.
+ * The subscription row for an account; created on first use. When paid plans
+ * are switched on, every customer account starts on the free plan (existing
+ * ones included) and pays for more. Admins are "members": they keep
+ * everything until their own account end date.
  */
 async function ensureAccount(env, user, at) {
   const existing = await first(env, "SELECT * FROM sub_accounts WHERE user_id=?1", [user.id]);
   if (existing) return existing;
-  const legacy = Number(user.created_at || 0) <= await plansStartedAt(env);
+  await plansStartedAt(env);
+  const legacy = user.role === "admin";
   if (legacy) await run(env, `INSERT OR IGNORE INTO sub_accounts(user_id,plan_id,status,started_at,paid_until,updated_at)
     VALUES(?1,'legacy','legacy',?2,?3,?2)`, [user.id, at, user.expires_at === null || user.expires_at === undefined ? null : Number(user.expires_at)]);
   else await run(env, "INSERT OR IGNORE INTO sub_accounts(user_id,plan_id,status,started_at,paid_until,updated_at) VALUES(?1,'free','free',?2,NULL,?2)", [user.id, at]);
@@ -225,8 +227,17 @@ export async function entitlements(env, user) {
     },
     plans: await publicPlans(env),
     payment_methods: await paymentMethodNames(env),
+    latest_payment: await latestPayment(env, user.id, at),
     checked_at: at,
   };
+}
+
+/** The newest payment decision in the last 14 days, for the app's "payment confirmed / not confirmed" message. */
+async function latestPayment(env, userId, at) {
+  const o = await first(env, `SELECT reference,status,plan_name,months,decided_at,decision_note FROM sub_orders WHERE user_id=?1 AND status IN('approved','rejected','reversed')
+    AND decided_at>?2 ORDER BY decided_at DESC LIMIT 1`, [userId, at - 14 * DAY]).catch(() => null);
+  return o ? { reference: o.reference, status: o.status, plan_name: o.plan_name, months: Number(o.months), decided_at: Number(o.decided_at),
+    note: o.status === "approved" ? "" : String(o.decision_note || "") } : null;
 }
 
 /** Names of the ways to pay set up in the admin panel (or the PAYMENT_METHODS setting). */

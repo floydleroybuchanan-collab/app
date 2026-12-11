@@ -66,3 +66,35 @@ test("free accounts can be made without an invitation where the service allows i
   const api = await text("src/auth/accountApi.ts");
   for (const route of ["/me/entitlements", "/trial/start", "/redeem", "/auth/signup"]) assert.ok(api.includes(`"${route}"`), route);
 });
+
+test("in-app reminders match Mr. Charm: 7 days, 2 days and the last day (trials skip 7)", () => {
+  const t = 1_800_000_000;
+  const at = (status, left) => ent.sanitizeEntitlements({ enabled: true, status, paid_until: t + left, features: ["vod"], checked_at: t });
+  assert.equal(ent.renewalStage(at("active", 8 * 86400), t), null);
+  assert.equal(ent.renewalStage(at("active", 6 * 86400), t), "7d");
+  assert.equal(ent.renewalStage(at("active", 40 * 3600), t), "2d");
+  assert.equal(ent.renewalStage(at("active", 5 * 3600), t), "1d");
+  assert.equal(ent.renewalStage(at("trial", 6 * 86400), t), null);
+  assert.equal(ent.renewalStage(at("trial", 20 * 3600), t), "1d");
+  assert.equal(ent.renewalStage(at("free", 3600), t), null);
+});
+
+test("payment results reach the app, and the popups are mounted app-wide", async () => {
+  const value = ent.sanitizeEntitlements({ enabled: true, status: "active", latest_payment: { reference: "CM-JK7Q-4F2XAB", status: "rejected", plan_name: "Fourplay", months: 9, decided_at: 1, note: "No money" } });
+  assert.equal(value.latest_payment.note, "No money");
+  assert.equal(ent.sanitizeEntitlements({ enabled: true, latest_payment: { reference: "bad", status: "approved" } }).latest_payment, null);
+  const layout = await text("app/_layout.tsx"), notices = await text("src/components/AccountNotices.tsx");
+  assert.match(layout, /<AccountNotices \/>/);
+  assert.match(notices, /PAYMENT CONFIRMED/); assert.match(notices, /LAST DAY/); assert.match(notices, /SEEN_KEY/);
+});
+
+test("update required, version header and support links", async () => {
+  const policy = await import("../src/core/appPolicy.ts");
+  policy.configureAppPolicy({ multiview_max: 4, update: { version_code: 2800, message: "Update", url: "https://example.test/dl", required: true }, support: { whatsapp_url: "https://wa.me/message/ABC", telegram_url: "https://evil.example/x" } });
+  const p = policy.getAppPolicy();
+  assert.equal(p.update.required, true); assert.equal(p.support.whatsapp_url, "https://wa.me/message/ABC"); assert.equal(p.support.telegram_url, "", "only Telegram's own address");
+  const api = await text("src/auth/accountApi.ts"), auth = await text("src/auth/AuthContext.tsx"), notice = await text("src/components/AppUpdateNotice.tsx"), pay = await text("app/pay.tsx");
+  assert.match(api, /X-Charm-App-Version/); assert.match(auth, /setAccountAppVersion\(/); assert.match(auth, /update_required === true\) return "update"/);
+  assert.match(notice, /UPDATE REQUIRED/); assert.match(notice, /required \? null/);
+  assert.match(pay, /Change payment method/); assert.match(pay, /Share\.share\(/); assert.match(pay, /Message us on WhatsApp/);
+});

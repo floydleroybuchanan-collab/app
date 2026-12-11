@@ -312,6 +312,15 @@ export async function sweepOrders(env) {
 
 /* ---------------- Who may approve, and alerts ---------------- */
 
+/**
+ * Money amounts are for the owner only. Admins who check payments see the
+ * customer, tier, length, status and proof, but never what was paid.
+ */
+export function hideMoney(o) {
+  const { amount_cents, currency, download_path, ...rest } = o; // eslint-disable-line no-unused-vars
+  return { ...rest, amount_hidden: true };
+}
+
 /** Accounts (owner + enabled admins with can_approve_payments). */
 async function approverIds(env) {
   return (await rows(env, `SELECT p.user_id FROM admin_profiles p JOIN users u ON u.id=p.user_id LEFT JOIN admin_owner o ON o.user_id=p.user_id
@@ -319,13 +328,13 @@ async function approverIds(env) {
 }
 /** The account linked to a Telegram user, if that account may approve payments. */
 export async function approverForTelegram(env, telegramId) {
-  const row = await first(env, `SELECT u.id,u.username FROM bot_members m JOIN users u ON u.id=m.account_id JOIN admin_profiles p ON p.user_id=u.id
+  const row = await first(env, `SELECT u.id,u.username,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS is_owner FROM bot_members m JOIN users u ON u.id=m.account_id JOIN admin_profiles p ON p.user_id=u.id
     LEFT JOIN admin_owner o ON o.user_id=u.id WHERE m.telegram_id=?1 AND m.blocked=0 AND u.role='admin' AND p.enabled=1 AND (o.user_id IS NOT NULL OR p.can_approve_payments=1)`, [String(telegramId)]);
   return row || null;
 }
 
-function orderSummary(o, username) {
-  return `Reference: ${o.reference}\nCustomer: ${username || o.user_id}\nPlan: ${o.plan_name} (${o.months} months)\nAmount: ${money(o.amount_cents, o.currency)} by ${o.method_name}\nTransaction ID: ${o.txn_id || "not given"}`;
+function orderSummary(o, username, withMoney = true) {
+  return `Reference: ${o.reference}\nCustomer: ${username || o.user_id}\nPlan: ${o.plan_name} (${o.months} months)\n${withMoney ? `Amount: ${money(o.amount_cents, o.currency)} by ${o.method_name}` : `Paid with: ${o.method_name}`}\nTransaction ID: ${o.txn_id || "not given"}`;
 }
 
 /**
@@ -340,17 +349,23 @@ export async function alertStaff(env, order, kind, fileId) {
       ? `Payment ${order.status === "approved" ? "APPROVED" : "REJECTED"} by an admin`
       : kind === "proof" ? "Payment proof posted: needs verifying" : kind === "updated" ? "Payment details updated: needs verifying" : "Customer says they paid: needs verifying";
     const warning = kind === "decided" ? "" : "\n\nCheck that the money really arrived in your account before approving. Screenshots and transaction IDs can be faked.";
-    const text = `${headline}\n\n${orderSummary(order, user?.username)}${order.decision_note && kind === "decided" ? "\nNote: " + order.decision_note : ""}${warning}${panel ? "\n\nAdmin panel: " + panel : ""}`;
+    const staffWarning = kind === "decided" ? "" : "\n\nOnly approve once the owner has confirmed the money arrived. Screenshots and transaction IDs can be faked.";
+    const tail = (withMoney) => `${order.decision_note && kind === "decided" ? "\nNote: " + order.decision_note : ""}${withMoney ? warning : staffWarning}${panel ? "\n\nAdmin panel: " + panel : ""}`;
+    // The owner's copy has the amount; admins' copies (and the alert group) do not.
+    const text = `${headline}\n\n${orderSummary(order, user?.username, true)}${tail(true)}`;
+    const staffText = `${headline}\n\n${orderSummary(order, user?.username, false)}${tail(false)}`;
     const markup = kind === "decided" ? undefined : { inline_keyboard: [[{ text: "Approve", callback_data: "pay:ok:" + order.reference }, { text: "Reject", callback_data: "pay:no:" + order.reference }]] };
     if (env.TELEGRAM_BOT_TOKEN) {
       const ids = await approverIds(env);
-      const chats = ids.length ? await rows(env, `SELECT telegram_id FROM bot_members WHERE blocked=0 AND dm_started=1 AND account_id IN (${ids.map((_, i) => "?" + (i + 1)).join(",")})`, ids) : [];
-      const targets = new Set(chats.map((c) => c.telegram_id));
-      if (env.PAYMENT_ALERT_CHAT_ID) targets.add(String(env.PAYMENT_ALERT_CHAT_ID));
-      for (const chat of targets) {
+      const chats = ids.length ? await rows(env, `SELECT m.telegram_id,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS is_owner FROM bot_members m LEFT JOIN admin_owner o ON o.user_id=m.account_id
+        WHERE m.blocked=0 AND m.dm_started=1 AND m.account_id IN (${ids.map((_, i) => "?" + (i + 1)).join(",")})`, ids) : [];
+      const targets = new Map(chats.map((c) => [c.telegram_id, Number(c.is_owner) === 1]));
+      if (env.PAYMENT_ALERT_CHAT_ID && !targets.has(String(env.PAYMENT_ALERT_CHAT_ID))) targets.set(String(env.PAYMENT_ALERT_CHAT_ID), false);
+      for (const [chat, owner] of targets) {
+        const body = owner ? text : staffText;
         try {
-          if (fileId) await telegram(env, "sendPhoto", { chat_id: chat, photo: fileId, caption: text.slice(0, 1000), ...(markup ? { reply_markup: markup } : {}) });
-          else await telegram(env, "sendMessage", { chat_id: chat, text, ...(markup ? { reply_markup: markup } : {}) });
+          if (fileId) await telegram(env, "sendPhoto", { chat_id: chat, photo: fileId, caption: body.slice(0, 1000), ...(markup ? { reply_markup: markup } : {}) });
+          else await telegram(env, "sendMessage", { chat_id: chat, text: body, ...(markup ? { reply_markup: markup } : {}) });
         } catch (e) { await event(env, order.user_id, "system", "order_alert_failed", { chat, error: e.message }); }
       }
     }
@@ -504,9 +519,10 @@ export async function ordersAdmin(request, env, auth, helpers) {
       FROM sub_orders o LEFT JOIN users u ON u.id=o.user_id ${where.length ? "WHERE " + where.join(" AND ") : ""}
       ORDER BY COALESCE(o.submitted_at,o.created_at) DESC LIMIT 100`, values);
     const counts = Object.fromEntries((await rows(env, "SELECT status,COUNT(*) AS count FROM sub_orders GROUP BY status")).map((r) => [r.status, Number(r.count)]));
-    return json({ success: true, counts, can_edit_methods: auth.isOwner,
+    const shown = (o) => (auth.isOwner ? o : hideMoney(o));
+    return json({ success: true, counts, can_edit_methods: auth.isOwner, can_see_money: auth.isOwner,
       alerts: { email: !!(env.PROOF_EMAIL_TO && env.PROOF_EMAIL_FROM && (env.PROOF_MAILER || env.PROOF_MAIL_SEND)), telegram: !!env.TELEGRAM_BOT_TOKEN },
-      orders: list.map((o) => ({ ...publicOrder(o), decision_note: o.decision_note, username: o.username || "(deleted account)", user_id: o.user_id,
+      orders: list.map((o) => shown({ ...publicOrder(o), decision_note: o.decision_note, username: o.username || "(deleted account)", user_id: o.user_id,
         proofs: Number(o.proofs), proof_ids: String(o.proof_ids || "").split(",").filter(Boolean).map(Number), duplicate_txn: Number(o.duplicates) > 0 && !!o.txn_key, customer_note: o.customer_note })) });
   }
   let match = path.match(/^\/admin\/orders\/(CM-[A-Z0-9]{4}-[A-Z0-9]{6})$/);
@@ -517,8 +533,9 @@ export async function ordersAdmin(request, env, auth, helpers) {
     const proofs = await rows(env, "SELECT id,source,telegram_id,caption,created_at,deleted_at,file_id IS NOT NULL AS has_image FROM sub_order_proofs WHERE order_id=?1 ORDER BY id", [order.id]);
     const history = await rows(env, "SELECT reference,plan_name,amount_cents,currency,status,created_at FROM sub_orders WHERE user_id=?1 AND id<>?2 ORDER BY created_at DESC LIMIT 10", [order.user_id, order.id]);
     const decider = order.decided_by ? await first(env, "SELECT username FROM users WHERE id=?1", [order.decided_by]) : null;
-    return json({ success: true, order: { ...publicOrder(order), decision_note: order.decision_note, customer_note: order.customer_note, decided_by: decider?.username || (order.decided_by ? "telegram" : null) },
-      user, warnings: await orderWarnings(env, order), history,
+    const full = { ...publicOrder(order), decision_note: order.decision_note, customer_note: order.customer_note, decided_by: decider?.username || (order.decided_by ? "telegram" : null) };
+    return json({ success: true, can_see_money: auth.isOwner, order: auth.isOwner ? full : hideMoney(full),
+      user, warnings: await orderWarnings(env, order), history: auth.isOwner ? history : history.map(hideMoney),
       proofs: proofs.map((p) => ({ id: Number(p.id), source: p.source, telegram_id: p.telegram_id, caption: p.caption, created_at: Number(p.created_at), has_image: Number(p.has_image) === 1, deleted: p.deleted_at !== null })) });
   }
   match = path.match(/^\/admin\/orders\/(CM-[A-Z0-9]{4}-[A-Z0-9]{6})\/proofs\/(\d{1,12})\/image$/);

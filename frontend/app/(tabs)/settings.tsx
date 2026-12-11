@@ -1285,8 +1285,15 @@ function SettingsScreenContent() {
                 <InfoRow label="Username" value={accountUser?.username || "—"} />
                 {accountUser?.email ? <InfoRow label="Email" value={accountUser.email} /> : null}
                 <InfoRow label="Status" value={accountUser?.status || "Active"} />
-                <InfoRow label="Account expires" value={formatAccountExpiry(accountUser?.expires_at)} />
-                <InfoRow label="Account time remaining" value={formatTimeRemaining(accountUser?.expires_at)} />
+                {entitlements.enabled ? (
+                  // With paid plans the plan decides, not the account's own date.
+                  <InfoRow label={entitlements.status === "trial" ? "Trial ends" : "Plan ends"} value={entitlements.paid_until ? `${formatAccountExpiry(entitlements.paid_until)} · ${formatTimeRemaining(entitlements.paid_until)}` : entitlements.status === "free" ? "Free plan (no end date)" : "No end date"} />
+                ) : (
+                  <>
+                    <InfoRow label="Account expires" value={formatAccountExpiry(accountUser?.expires_at)} />
+                    <InfoRow label="Account time remaining" value={formatTimeRemaining(accountUser?.expires_at)} />
+                  </>
+                )}
                 <InfoRow label="Simultaneous sessions" value={accountUser?.max_sessions != null ? String(accountUser.max_sessions) : "Managed by account"} />
                 <Text style={styles.help}>Session limits and expired or revoked access are enforced by the Charming MediaLab account service.</Text>
                 {entitlements.enabled ? (

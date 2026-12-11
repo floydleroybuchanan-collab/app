@@ -56,22 +56,24 @@ const RESPONSES = {
     { id: "l1", role: "free", hint: "free.example · fre•••", kind: "xtream", status: "active", connections: 10, label: "Free A", expires_at: null, username: null },
     { id: "l2", role: "customer", hint: "m3u.example", kind: "m3u", status: "disabled", connections: 1, label: null, expires_at: 1900000000, username: "jake" }] },
   "/admin/subscription-tasks": { success: true, tasks: [{ id: "t1", user_id: "u1", username: "jake", action: "create", plan_id: "tier1", until_at: 1900000000, note: "Free trial", created_at: 1800000000 }] },
-  "/admin/subscriptions": { success: true, subscriptions: [{ id: "u1", username: "jake", email: "j@x.test", status: "trial", plan_name: "Just Friends", paid_until: 1900000000, max_sessions: 1, active_lines: 0 }] },
+  "/admin/subscriptions": { success: true, subscriptions: [{ id: "u1", username: "jake", email: "j@x.test", status: "trial", plan_id: "tier1", plan_name: "Just Friends", paid_until: 1900000000, max_sessions: 1, active_lines: 0, on_telegram: false, last_reminder: { sent_at: 1800000000, delivered: false } }] },
   "/admin/subscription-plans": { success: true, plans: PLANS, features: [] },
   "/admin/subscription-codes": { success: true, codes: [{ code_hash: "a".repeat(64), hint: "ABCD", plan_id: "tier1", months: 3, status: "unused", note: "x", created_at: 1800000000 }] },
+  "/admin/subscription-money": { success: true, since: 1790000000, rows: [{ month: "2026-12", method: "Skrill", currency: "USD", status: "paid", count: 2, cents: 7700 }, { month: "2026-12", method: "Revolut", currency: "USD", status: "refunded", count: 1, cents: 2100 }] },
+  "/admin/subscriptions/u1/remind": { success: true, delivered: false },
   "/admin/subscriptions/u1": { success: true, account: { status: "trial" }, entitlements: { plan: { name: "Just Friends" } }, lines: [], payments: [], events: [{ action: "trial_started", created_at: 1800000000 }] },
 };
 
 test("every Plans & Lines tab renders and its buttons open working dialogs", async () => {
   const h = harness(RESPONSES);
   const { context, byId } = h;
-  for (const tab of ["overview", "lines", "tasks", "subscriptions", "plans", "codes"]) {
+  for (const tab of ["overview", "lines", "tasks", "subscriptions", "plans", "codes", "money"]) {
     vm.runInContext(`plansTab=${JSON.stringify(tab)}`, context);
     await vm.runInContext("loadPlans()", context);
     const text = byId("content").textContent;
     assert.ok(text.includes("Plans & Lines"), tab);
     // Click every button on the page (except tab switches, re-render, deletes and plan endings); each must work.
-    const buttons = byId("content").all().filter((n) => n.tagName === "button" && !["Overview", "Lines", "To-do", "Subscriptions", "Plans", "Gift codes", "Refresh"].includes(n._text));
+    const buttons = byId("content").all().filter((n) => n.tagName === "button" && !["Overview", "Lines", "To-do", "Subscriptions", "Plans", "Gift codes", "Money", "Refresh"].includes(n._text));
     for (const b of buttons) {
       byId("dialog").open = false;
       for (const fn of b.listeners.click || []) await fn();
@@ -84,6 +86,9 @@ test("every Plans & Lines tab renders and its buttons open working dialogs", asy
   assert.match(await text("overview"), /Paid plans are OFF/);
   assert.match(await text("lines"), /All free accounts/);
   assert.match(await text("codes"), /••••-ABCD/);
+  const moneyPage = await text("money");
+  assert.match(moneyPage, /By month/); assert.match(moneyPage, /Skrill/); assert.match(moneyPage, /refunded/);
+  assert.match(await text("subscriptions"), /App only/);
 });
 
 test("saving a free-tier line sends the right request", async () => {

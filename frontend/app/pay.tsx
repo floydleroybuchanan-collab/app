@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Linking, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { PurpleTvShell, useIconRailFocusBoundary } from "@/src/components/PurpleTvShell";
@@ -10,6 +10,7 @@ import { useTvBackHandler } from "@/src/hooks/use-tv-back-to-guide";
 import { useTvRouteEntryFocus } from "@/src/hooks/use-tv-route-entry-focus";
 import { useAuth } from "@/src/auth/AuthContext";
 import { ACCOUNT_API_BASE_URL } from "@/src/auth/accountApi";
+import { useAppPolicy } from "@/src/core/useAppPolicy";
 import { effectiveEntitlements, formatPrice } from "@/src/core/entitlements";
 import { INVOICE_FORMATS, invoiceDownloadUrl, liveOrders, orderStatusText, telegramProofLink, timeLeftText, type Order, type OrdersPayload } from "@/src/core/orders";
 import { fonts, glass, glassFocus, tvColors, ph, phoneUi } from "@/src/theme";
@@ -37,6 +38,9 @@ export default function PayScreen() {
   const [txn, setTxn] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  // Picking another way to pay for an invoice that is not paid yet (same reference).
+  const [changing, setChanging] = useState(false);
+  const { support } = useAppPolicy();
   const started = useRef(false);
 
   const load = useCallback(async () => {
@@ -65,10 +69,11 @@ export default function PayScreen() {
 
   const back = useCallback(() => {
     if (step === "invoice") { setOrder(null); setStep("plan"); setMessage(null); return true; }
+    if (step === "method" && changing) { setChanging(false); setStep("invoice"); return true; }
     if (step === "method") { setStep("plan"); return true; }
     router.replace("/upgrade");
     return true;
-  }, [router, step]);
+  }, [changing, router, step]);
   useTvBackHandler(back);
 
   const act = useCallback(async (work: () => Promise<string | null>) => {
@@ -79,6 +84,13 @@ export default function PayScreen() {
 
   const choosePlan = (id: string) => { setPlanId(id); setStep("method"); setMessage(null); };
   const chooseMethod = (methodId: string) => act(async () => {
+    if (changing && order) {
+      const result = await payments({ kind: "method", reference: order.reference, methodId });
+      if (result.error || !result.order) return result.error || "Could not change the payment method. Try again.";
+      setOrder(result.order); setChanging(false); setStep("invoice"); void load();
+      setMessage(`Now paying with ${result.order.method_name}. Your reference stays the same.`);
+      return null;
+    }
     if (!planId) return "Choose a plan first.";
     const result = await payments({ kind: "create", planId, methodId });
     if (result.error || !result.order) return result.error || "Could not make the invoice. Try again.";
@@ -110,6 +122,12 @@ export default function PayScreen() {
   const proofLink = order ? telegramProofLink(data?.botUsername || null, order.reference) : null;
   const copyPage = order ? invoiceDownloadUrl(ACCOUNT_API_BASE_URL, order) : null;
   const download = (url: string | null) => { if (url) void Linking.openURL(url).catch(() => setMessage("Could not open the download. Try again.")); };
+  const share = () => {
+    if (!order || !copyPage) return;
+    void Share.share({ message: `Charming MediaLab ${order.status === "approved" ? "receipt" : "invoice"} ${order.reference}: ${order.plan_name}, ${order.months} months, ${money(order.amount_cents, order.currency)}. ${copyPage}` })
+      .catch(() => setMessage("Could not open sharing. Try again."));
+  };
+  const openSupport = () => { if (support.whatsapp_url) void Linking.openURL(support.whatsapp_url).catch(() => setMessage("Could not open WhatsApp.")); };
 
   return (
     <PurpleTvShell active="/settings">
@@ -184,6 +202,7 @@ export default function PayScreen() {
                         <View style={styles.buttons}>
                           {INVOICE_FORMATS.map((f) => <Button key={f.ext} icon={f.ext === "pdf" ? "document-text-outline" : f.ext === "png" || f.ext === "svg" ? "image-outline" : f.ext === "html" ? "globe-outline" : "reader-outline"}
                             label={f.label} onPress={() => download(invoiceDownloadUrl(ACCOUNT_API_BASE_URL, order, f.ext))} testID={`pay-download-${f.ext}`} />)}
+                          <Button primary icon="share-social-outline" label="Share" onPress={share} testID="pay-share" />
                         </View>
                       </>
                     ) : (
@@ -208,7 +227,8 @@ export default function PayScreen() {
                       style={styles.input} onSubmitEditing={() => void markPaid()} testID="pay-txn" />
                     <View style={styles.buttons}>
                       <Button primary icon="checkmark-circle-outline" label={busy ? "Sending…" : "I have paid"} onPress={() => void markPaid()} testID="pay-paid" />
-                      {order.status === "open" ? <Button icon="close-circle-outline" label="Cancel invoice" onPress={() => void cancel()} testID="pay-cancel" /> : null}
+                      {order.status === "open" ? <Button icon="swap-horizontal-outline" label="Change payment method" onPress={() => { setChanging(true); setStep("method"); setMessage(null); }} testID="pay-change-method" /> : null}
+                    {order.status === "open" ? <Button icon="close-circle-outline" label="Cancel invoice" onPress={() => void cancel()} testID="pay-cancel" /> : null}
                     </View>
                   </View>
                 </>
@@ -218,11 +238,26 @@ export default function PayScreen() {
                     onPress={() => { if (order.status === "approved") router.replace("/upgrade"); else { setOrder(null); setStep("plan"); } }} testID="pay-done" />
                 </View>
               )}
+              {support.whatsapp_url ? (
+                <View style={styles.card} testID="pay-support">
+                  {phoneUi ? (
+                    <>
+                      <Text style={styles.help}>Questions about paying? Message us on WhatsApp.</Text>
+                      <Button icon="logo-whatsapp" label="Message us on WhatsApp" onPress={openSupport} testID="pay-whatsapp" />
+                    </>
+                  ) : (
+                    <View style={styles.invoiceRow}>
+                      <LocalQrCode value={support.whatsapp_url} size={ph(84)} />
+                      <View style={styles.invoiceMain}><Text style={styles.help}>Questions about paying? Scan to message us on WhatsApp.</Text></View>
+                    </View>
+                  )}
+                </View>
+              ) : null}
             </>
-          ) : step === "method" && plan ? (
+          ) : step === "method" && (plan || (changing && order)) ? (
             <>
-              <Text style={styles.section}>How will you pay for {plan.name}?</Text>
-              <Text style={styles.note}>{`${money(plan.price_cents, plan.currency)} for ${plan.months} months. You'll pay outside the app, then an admin confirms it.`}</Text>
+              <Text style={styles.section}>{changing && order ? `Pay another way for ${order.reference}` : `How will you pay for ${plan?.name}?`}</Text>
+              <Text style={styles.note}>{changing && order ? "Your reference and amount stay the same; only the payment details change." : plan ? `${money(plan.price_cents, plan.currency)} for ${plan.months} months. You'll pay outside the app, then an admin confirms it.` : ""}</Text>
               <View style={styles.grid}>
                 {data.methods.map((m) => (
                   <Option key={m.id} title={m.name} sub={m.kind === "crypto" ? "Crypto transfer" : "Manual transfer, checked by an admin"} icon={m.kind === "crypto" ? "logo-bitcoin" : m.kind === "bank" ? "business-outline" : m.kind === "card" ? "card-outline" : "wallet-outline"}

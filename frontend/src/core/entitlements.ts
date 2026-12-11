@@ -34,8 +34,17 @@ export type Entitlements = {
   trial?: { available: boolean; days: number; plan: string | null };
   plans?: PlanSummary[];
   payment_methods?: string[];
+  /** The newest payment decision (last 14 days), so the app can tell the customer too. */
+  latest_payment?: LatestPayment | null;
   checked_at?: number;
 };
+
+export type LatestPayment = { reference: string; status: "approved" | "rejected" | "reversed"; plan_name: string; months: number; decided_at: number; note: string };
+
+function cleanLatestPayment(raw: any): LatestPayment | null {
+  if (!raw || typeof raw !== "object" || !/^CM-[A-Z0-9]{4}-[A-Z0-9]{6}$/.test(String(raw.reference)) || !["approved", "rejected", "reversed"].includes(raw.status)) return null;
+  return { reference: raw.reference, status: raw.status, plan_name: String(raw.plan_name || "").slice(0, 80), months: num(raw.months), decided_at: num(raw.decided_at), note: String(raw.note || "").slice(0, 300) };
+}
 
 /** Paid features stay usable this long without reaching the service (a short outage never locks anyone out). */
 export const OFFLINE_GRACE_SECONDS = 48 * 3600;
@@ -71,6 +80,7 @@ export function sanitizeEntitlements(raw: unknown): Entitlements | null {
     trial: { available: value.trial?.available === true, days: num(value.trial?.days, 7), plan: typeof value.trial?.plan === "string" ? value.trial.plan : null },
     plans: Array.isArray(value.plans) ? value.plans.map(cleanPlan).filter((plan): plan is PlanSummary => !!plan) : [],
     payment_methods: Array.isArray(value.payment_methods) ? value.payment_methods.filter((m: unknown) => typeof m === "string").slice(0, 12) : [],
+    latest_payment: cleanLatestPayment(value.latest_payment),
     checked_at: num(value.checked_at, Math.floor(Date.now() / 1000)),
   };
 }
@@ -94,6 +104,14 @@ export function renewalDue(value: Entitlements | null, nowSeconds = Math.floor(D
   const left = value.paid_until - nowSeconds;
   if (left <= 0 || left > 7 * 86400) return null;
   return { daysLeft: Math.max(1, Math.ceil(left / 86400)), trial: value.status === "trial", until: value.paid_until };
+}
+
+/** Which reminder is due now: the same moments Mr. Charm uses (7 days, 2 days, last day; trials skip 7). */
+export function renewalStage(value: Entitlements | null, nowSeconds = Math.floor(Date.now() / 1000)): "7d" | "2d" | "1d" | null {
+  const due = renewalDue(value, nowSeconds);
+  if (!due) return null;
+  const left = due.until - nowSeconds;
+  return left <= 86400 ? "1d" : left <= 2 * 86400 ? "2d" : due.trial ? null : "7d";
 }
 
 export function canUse(value: Entitlements | null, feature: PlanFeature): boolean {
