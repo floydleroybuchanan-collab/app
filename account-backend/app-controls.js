@@ -48,6 +48,23 @@ export function appIsOutdated(policy,request){
 export function updateRequiredText(policy){
  return ('This version of Charming MediaLab is out of date. '+(policy.update.message||'Install the new version to keep watching.')+(policy.update.url?' Download: '+policy.update.url:'')).slice(0,700);
 }
+/**
+ * How customers reach the owner directly: the WhatsApp and Telegram links set in
+ * App controls. With no Telegram link set, the owner's own Telegram username
+ * (saved under Admins → Telegram) is used.
+ */
+export async function contactLinks(env){
+ let support={};
+ try{support=(await appControls(env)).support||{};}catch{}
+ let telegram=support.telegram_url||'';
+ if(!telegram){
+  try{
+   const row=await env.DB.prepare("SELECT c.username FROM account_telegram_contacts c JOIN admin_owner o ON o.user_id=c.user_id WHERE c.username<>'' LIMIT 1").first();
+   if(row?.username&&/^[A-Za-z0-9_]{1,32}$/.test(row.username))telegram='https://t.me/'+row.username;
+  }catch{}
+ }
+ return {whatsapp_url:support.whatsapp_url||'',telegram_url:telegram};
+}
 export async function appControls(env) {
  const row=await env.DB.prepare('SELECT json,revision FROM app_controls WHERE id=1').first();
  return {...validateControls(JSON.parse(row.json)),revision:row.revision};

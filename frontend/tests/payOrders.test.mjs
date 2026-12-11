@@ -61,3 +61,13 @@ test("the invoice copy link is built only from a valid private path, for each fo
   assert.deepEqual(orders.INVOICE_FORMATS.map((f) => f.ext), ["pdf", "png", "svg", "html", "txt"]);
   for (const bad of ["https://evil.example/x", "/invoice/CM-JK7Q-4F2XAB/short", "/invoice/../../x"]) assert.equal(orders.sanitizeOrder({ ...ORDER, download_path: bad }).download_path, null);
 });
+
+test("invoices carry direct WhatsApp and Telegram links, and only real WhatsApp/Telegram addresses are used", async () => {
+  const p = orders.sanitizeOrdersPayload({ contact: { whatsapp_url: "https://wa.me/message/ABC123", telegram_url: "https://t.me/CharmOwner" } });
+  assert.deepEqual(p.contact, { whatsapp_url: "https://wa.me/message/ABC123", telegram_url: "https://t.me/CharmOwner" });
+  const bad = orders.sanitizeOrdersPayload({ contact: { whatsapp_url: "https://evil.example/wa", telegram_url: "http://t.me/x" } });
+  assert.deepEqual(bad.contact, { whatsapp_url: "", telegram_url: "" });
+  const pay = await text("app/pay.tsx");
+  assert.match(pay, /Message us directly/); assert.match(pay, /Message us on WhatsApp/); assert.match(pay, /Message us on Telegram/);
+  assert.match(pay, /cash-outline/); assert.match(pay, /logo-bitcoin/);
+});

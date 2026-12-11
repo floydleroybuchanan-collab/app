@@ -226,3 +226,28 @@ test("the pixel font covers every printable character and odd text never breaks 
   const pdf = Buffer.from(docs.renderPdf(model)).toString("latin1"); assert.match(pdf, /\\\(brackets\\\) \\\\ back/);
   assert.ok((await docs.renderPng(model)).length > 1000);
 });
+
+test("Bitcoin, Paysend and Cash App are ready but off until their details are added; invoices carry direct contact links", async () => {
+  const f = setup();
+  const list = (await f.request("/admin/payment-methods", { token: f.ownerToken })).body.methods;
+  assert.deepEqual(list.map((m) => m.name), ["Bitcoin (BTC)", "Paysend", "Cash App"]);
+  assert.ok(list.every((m) => !m.active && m.instructions.length > 20));
+  const btc = list[0].id;
+  const off = await f.request("/admin/payment-methods/" + btc, { method: "PUT", token: f.ownerToken, body: { active: true } });
+  assert.equal(off.status, 400); assert.match(off.body.error, /Add the details/);
+  assert.equal((await f.request("/admin/payment-methods/" + btc, { method: "PUT", token: f.ownerToken, body: { details: "bc1qexampleaddress0000000000000000000000", active: true } })).status, 200);
+
+  // The owner's saved Telegram username becomes the Telegram link; WhatsApp comes from App controls.
+  f.db.prepare("INSERT INTO account_telegram_contacts(user_id,username,telegram_id,updated_at) VALUES(?,?,NULL,?)").run(OWNER, "CharmOwner", NOW());
+  const rev = (await f.request("/admin/app-settings", { token: f.ownerToken })).body.settings.revision;
+  await f.request("/admin/app-settings", { method: "PUT", token: f.ownerToken, body: { revision: rev, multiview_max: 4, provider_limits: { primary: 0, secondary: 0, tertiary: 0, quaternary: 0 },
+    update: { version_code: 0, message: "", url: "" }, support: { whatsapp_url: "https://wa.me/message/EXAMPLE123" } } });
+  const c = await customer(f);
+  const start = (await f.request("/orders", { token: c.token })).body;
+  assert.deepEqual(start.methods.map((m) => m.name), ["Bitcoin (BTC)"]);
+  assert.deepEqual(start.contact, { whatsapp_url: "https://wa.me/message/EXAMPLE123", telegram_url: "https://t.me/CharmOwner" });
+  const o = (await f.request("/orders", { method: "POST", token: c.token, body: { plan_id: "tier1", method_id: btc } })).body.order;
+  const txt = await (await (await import("../worker.js")).default.fetch(new Request("https://t.example" + o.download_path + ".txt"), f.env)).text();
+  assert.match(txt, /QUESTIONS\? MESSAGE US DIRECTLY/); assert.match(txt, /WhatsApp: wa\.me\/message\/EXAMPLE123/); assert.match(txt, /Telegram: t\.me\/CharmOwner/);
+  assert.match(txt, /bc1qexampleaddress/); assert.match(txt, /Bitcoin on the Bitcoin network/);
+});

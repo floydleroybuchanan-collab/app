@@ -215,3 +215,11 @@ website sends and more. Backups: CharmingMediaLabNEWLOOK/Cloudflare-Backup (newe
 code (subscriptions, orders, invoices, reminders, referrals, bot payments) must first be moved into the
 live code, from a fresh download of the live Worker. The live /auth/registration-policy must also
 accept FRIEND- codes (no Telegram approval) once that is done.
+
+## Ways to pay and contact links
+- Bitcoin (BTC), Paysend and Cash App come ready in Payment proofs → Ways to pay, with customer
+  instructions, switched off. Add what customers pay to (Bitcoin address, Paysend recipient details,
+  $Cashtag), then tick "Customers can choose this". A way to pay cannot be switched on without details.
+- Every invoice (app screen and the PDF/PNG/... copies) shows "Message us directly" with WhatsApp and
+  Telegram. WhatsApp comes from App controls → WhatsApp link; Telegram comes from App controls or, if
+  empty, the owner's Telegram username saved under Admins → Telegram.

@@ -18,6 +18,13 @@ CREATE TABLE IF NOT EXISTS sub_payment_methods (
  updated_at INTEGER NOT NULL DEFAULT 0
 );
 
+-- The owner's ways to pay. They start switched off: add the details customers
+-- pay to (Bitcoin address, Paysend recipient, $Cashtag) in the panel, then switch on.
+INSERT OR IGNORE INTO sub_payment_methods(id,name,kind,details,instructions,active,sort,updated_at) VALUES
+ ('b17c0000-0000-4000-8000-000000000001','Bitcoin (BTC)','crypto','','Send the exact US dollar amount on this invoice in Bitcoin, at the rate when you send. Send only Bitcoin on the Bitcoin network. Afterwards send us the transaction ID (hash).',0,1,0),
+ ('5e2d0000-0000-4000-8000-000000000002','Paysend','bank','','Send the exact amount with Paysend. Put your invoice reference in the message to the recipient, then send us the Paysend transfer number.',0,2,0),
+ ('ca5a0000-0000-4000-8000-000000000003','Cash App','wallet','','Send the exact amount to our $Cashtag. Put your invoice reference in the "For" note, then send us the Cash App payment ID.',0,3,0);
+
 CREATE TABLE IF NOT EXISTS sub_orders (
  id TEXT PRIMARY KEY,
  reference TEXT NOT NULL UNIQUE,

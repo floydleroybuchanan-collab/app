@@ -16,8 +16,8 @@ async function invited(f, name) {
   return { id: r.body.user.id, token: r.body.token };
 }
 async function buy(f, c, planId) {
-  const m = (await f.request("/admin/payment-methods", { token: f.ownerToken })).body.methods[0]?.id
-    || (await f.request("/admin/payment-methods", { method: "POST", token: f.ownerToken, body: { name: "Skrill" } })).body.id;
+  const m = (await f.request("/admin/payment-methods", { token: f.ownerToken })).body.methods.find((x) => x.active)?.id
+    || (await f.request("/admin/payment-methods", { method: "POST", token: f.ownerToken, body: { name: "Skrill", details: "pay@example.test" } })).body.id;
   const o = (await f.request("/orders", { method: "POST", token: c.token, body: { plan_id: planId, method_id: m } })).body.order;
   await f.request(`/orders/${o.reference}/paid`, { method: "POST", token: c.token, body: { txn_id: "TX-" + o.reference.slice(-6) } });
   const r = await f.request(`/admin/orders/${o.reference}/approve`, { method: "POST", token: f.ownerToken, body: { confirmed: true } });

@@ -65,7 +65,11 @@ export function invoiceModel(order, extra = {}) {
   return {
     kind: paid ? "RECEIPT" : "INVOICE", reference: order.reference, statusText, statusColor, facts,
     item: `${order.plan_name} plan, ${order.months} months`, amount: moneyText(order.amount_cents, order.currency),
-    sections, footer: "Charming MediaLab. Payments are checked by a person before a plan starts.",
+    sections: [...sections, ...(extra.contact && (extra.contact.whatsapp_url || extra.contact.telegram_url) ? [{ title: "Questions? Message us directly", lines: [
+      ...(extra.contact.whatsapp_url ? ["WhatsApp: " + extra.contact.whatsapp_url.replace(/^https:\/\//, "")] : []),
+      ...(extra.contact.telegram_url ? ["Telegram: " + extra.contact.telegram_url.replace(/^https:\/\//, "")] : []),
+    ] }] : [])],
+    footer: "Charming MediaLab. Payments are checked by a person before a plan starts.",
   };
 }
 

@@ -156,7 +156,7 @@ test("only the owner sees money amounts; admins see the customer, tier, length a
 
 test("the app hears about a payment decision too (not only Telegram)", async () => {
   const f = setup();
-  const m = (await f.request("/admin/payment-methods", { method: "POST", token: f.ownerToken, body: { name: "Skrill" } })).body.id;
+  const m = (await f.request("/admin/payment-methods", { method: "POST", token: f.ownerToken, body: { name: "Skrill", details: "pay@example.test" } })).body.id;
   const c = await invited(f, "notg");
   const o = (await f.request("/orders", { method: "POST", token: c.token, body: { plan_id: "tier1", method_id: m } })).body.order;
   assert.equal((await f.request("/me/entitlements", { token: c.token })).body.entitlements.latest_payment, null);

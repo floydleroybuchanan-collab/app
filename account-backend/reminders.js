@@ -10,7 +10,7 @@
 // Customers who are not linked to Mr. Charm still see the reminder in the app.
 
 import { telegram } from "./bot-telegram.js";
-import { appControls } from "./app-controls.js";
+import { contactLinks } from "./app-controls.js";
 import { subscriptionsEnabled } from "./subscriptions.js";
 
 const DAY = 86400;
@@ -37,7 +37,7 @@ export function reminderText(account, supportLinks = {}) {
 }
 
 async function support(env) {
-  try { return (await appControls(env)).support || {}; } catch { return {}; }
+  try { return await contactLinks(env); } catch { return {}; }
 }
 
 /** Sends to every private chat linked to the account. Returns how many got it. */

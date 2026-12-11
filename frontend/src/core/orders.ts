@@ -46,7 +46,16 @@ export function invoiceDownloadUrl(base: string, order: Order, format?: InvoiceF
   if (!order.download_path || !/^https:\/\//.test(base)) return null;
   return base.replace(/\/$/, "") + order.download_path + (format ? "." + format : "");
 }
-export type OrdersPayload = { orders: Order[]; methods: PayMethod[]; plans: PlanSummary[]; accountCode: string; botUsername: string | null };
+/** Direct links to the owner (WhatsApp, Telegram), shown on every invoice. */
+export type ContactLinks = { whatsapp_url: string; telegram_url: string };
+export type OrdersPayload = { orders: Order[]; methods: PayMethod[]; plans: PlanSummary[]; accountCode: string; botUsername: string | null; contact: ContactLinks };
+
+/** Only HTTPS links on WhatsApp's or Telegram's own address are used. */
+export function contactLink(value: unknown, kind: "whatsapp" | "telegram"): string {
+  if (typeof value !== "string" || value.length > 300) return "";
+  const hosts = kind === "whatsapp" ? ["wa.me", "api.whatsapp.com", "whatsapp.com", "www.whatsapp.com"] : ["t.me", "telegram.me"];
+  try { const u = new URL(value.trim()); return u.protocol === "https:" && !u.username && !u.password && hosts.includes(u.hostname) ? u.toString() : ""; } catch { return ""; }
+}
 
 const REFERENCE = /^CM-[A-Z0-9]{4}-[A-Z0-9]{6}$/;
 const str = (v: unknown, max: number): string => (typeof v === "string" ? v.slice(0, max) : "");
@@ -91,6 +100,7 @@ export function sanitizeOrdersPayload(raw: unknown): OrdersPayload {
     plans: plans.filter((p) => p.id !== "free" && p.months > 0),
     accountCode: /^[A-Z0-9]{4}$/.test(str(d.account_code, 4)) ? str(d.account_code, 4) : "",
     botUsername: /^[A-Za-z0-9_]{3,64}$/.test(bot) ? bot : null,
+    contact: { whatsapp_url: contactLink((d.contact as any)?.whatsapp_url, "whatsapp"), telegram_url: contactLink((d.contact as any)?.telegram_url, "telegram") },
   };
 }
 

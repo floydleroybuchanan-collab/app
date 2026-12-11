@@ -17,6 +17,7 @@
 import { applyTime, entitlements, getPlan, publicPlans, recordPayment, removeTime, subscriptionsEnabled } from "./subscriptions.js";
 import { telegram } from "./bot-telegram.js";
 import { settings } from "./bot-store.js";
+import { contactLinks } from "./app-controls.js";
 import { FORMATS, invoiceModel, renderInvoice } from "./invoice-docs.js";
 import { grantReferralInvites, revokeReferralInvites } from "./plan-referrals.js";
 
@@ -81,6 +82,8 @@ function methodInput(body, existing) {
   if (body.kind !== undefined) { if (!METHOD_KINDS.includes(body.kind)) fail("Unknown kind of payment method.", 400); out.kind = body.kind; }
   if (body.active !== undefined) out.active = body.active ? 1 : 0;
   if (body.sort !== undefined) { const sort = Math.floor(Number(body.sort)); if (!Number.isInteger(sort) || sort < 0 || sort > 999) fail("Order must be 0 to 999.", 400); out.sort = sort; }
+  // Never show customers a way to pay without the details they pay to.
+  if (out.active && !String(out.details || "").trim()) fail("Add the details customers pay to (address, recipient or $Cashtag) before switching this on.", 400);
   return out;
 }
 
@@ -455,7 +458,7 @@ export async function invoiceDownload(request, env) {
   if (Math.max(Number(order.created_at), Number(order.decided_at || 0)) + LINK_DAYS * DAY < now()) return notFound("This download link has expired. Open the invoice in the app.", 410);
   const current = await expireIfDue(env, order);
   const user = await first(env, "SELECT username FROM users WHERE id=?1", [order.user_id]);
-  const model = invoiceModel(current, { username: user?.username, accountCode: await accountCode(order.user_id), botUsername: await botUsername(env) });
+  const model = invoiceModel(current, { username: user?.username, accountCode: await accountCode(order.user_id), botUsername: await botUsername(env), contact: await contactLinks(env) });
   const base = `/invoice/${order.reference}/${order.download_key}`;
   const format = match[3] || null;
   const page = format ? null : { links: Object.entries(FORMATS).map(([ext, f]) => ({ href: base + "." + ext, label: f.label, note: f.note })) };
@@ -473,7 +476,7 @@ export async function ordersRoute(request, env, user, helpers) {
   const path = new URL(request.url).pathname, method = request.method;
   if (path === "/orders" && method === "GET") {
     return json({ success: true, orders: await listOwnOrders(env, user), methods: await activeMethods(env), plans: (await publicPlans(env)).filter((p) => p.id !== "free" && p.months > 0),
-      account_code: await accountCode(user.id), bot_username: await botUsername(env) });
+      account_code: await accountCode(user.id), bot_username: await botUsername(env), contact: await contactLinks(env) });
   }
   if (path === "/orders" && method === "POST") return json({ success: true, order: await createOrder(env, user, await safeJson(request)) }, 201);
   const match = path.match(/^\/orders\/([A-Za-z0-9-]{10,20})\/(paid|cancel|method)$/);

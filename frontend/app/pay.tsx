@@ -127,7 +127,10 @@ export default function PayScreen() {
     void Share.share({ message: `Charming MediaLab ${order.status === "approved" ? "receipt" : "invoice"} ${order.reference}: ${order.plan_name}, ${order.months} months, ${money(order.amount_cents, order.currency)}. ${copyPage}` })
       .catch(() => setMessage("Could not open sharing. Try again."));
   };
-  const openSupport = () => { if (support.whatsapp_url) void Linking.openURL(support.whatsapp_url).catch(() => setMessage("Could not open WhatsApp.")); };
+  // Direct links to the owner: from the service (WhatsApp from App controls, Telegram falls back to the owner's username).
+  const whatsapp = data?.contact.whatsapp_url || support.whatsapp_url;
+  const telegramLink = data?.contact.telegram_url || support.telegram_url;
+  const openLink = (url: string, name: string) => { if (url) void Linking.openURL(url).catch(() => setMessage(`Could not open ${name}.`)); };
 
   return (
     <PurpleTvShell active="/settings">
@@ -238,20 +241,25 @@ export default function PayScreen() {
                     onPress={() => { if (order.status === "approved") router.replace("/upgrade"); else { setOrder(null); setStep("plan"); } }} testID="pay-done" />
                 </View>
               )}
-              {support.whatsapp_url ? (
-                <View style={styles.card} testID="pay-support">
-                  {phoneUi ? (
-                    <>
-                      <Text style={styles.help}>Questions about paying? Message us on WhatsApp.</Text>
-                      <Button icon="logo-whatsapp" label="Message us on WhatsApp" onPress={openSupport} testID="pay-whatsapp" />
-                    </>
-                  ) : (
-                    <View style={styles.invoiceRow}>
-                      <LocalQrCode value={support.whatsapp_url} size={ph(84)} />
-                      <View style={styles.invoiceMain}><Text style={styles.help}>Questions about paying? Scan to message us on WhatsApp.</Text></View>
-                    </View>
-                  )}
-                </View>
+              {whatsapp || telegramLink ? (
+                <>
+                  <Text style={styles.section}>Message us directly</Text>
+                  <View style={styles.card} testID="pay-support">
+                    <Text style={styles.help}>Questions about paying, or want to send your proof to a person? Reach us here{order ? ` and mention ${order.reference}` : ""}.</Text>
+                    {phoneUi ? (
+                      <View style={styles.buttons}>
+                        {whatsapp ? <Button primary icon="logo-whatsapp" label="Message us on WhatsApp" onPress={() => openLink(whatsapp, "WhatsApp")} testID="pay-whatsapp" /> : null}
+                        {telegramLink ? <Button icon="paper-plane-outline" label="Message us on Telegram" onPress={() => openLink(telegramLink, "Telegram")} testID="pay-telegram" /> : null}
+                      </View>
+                    ) : (
+                      <View style={styles.contactRow}>
+                        {whatsapp ? <View style={styles.qrBox}><LocalQrCode value={whatsapp} size={ph(84)} /><Text style={styles.qrText}>WhatsApp</Text></View> : null}
+                        {telegramLink ? <View style={styles.qrBox}><LocalQrCode value={telegramLink} size={ph(84)} /><Text style={styles.qrText}>Telegram</Text></View> : null}
+                        <View style={styles.invoiceMain}><Text style={styles.note}>Scan with your phone to open a chat with us.</Text></View>
+                      </View>
+                    )}
+                  </View>
+                </>
               ) : null}
             </>
           ) : step === "method" && (plan || (changing && order)) ? (
@@ -260,7 +268,7 @@ export default function PayScreen() {
               <Text style={styles.note}>{changing && order ? "Your reference and amount stay the same; only the payment details change." : plan ? `${money(plan.price_cents, plan.currency)} for ${plan.months} months. You'll pay outside the app, then an admin confirms it.` : ""}</Text>
               <View style={styles.grid}>
                 {data.methods.map((m) => (
-                  <Option key={m.id} title={m.name} sub={m.kind === "crypto" ? "Crypto transfer" : "Manual transfer, checked by an admin"} icon={m.kind === "crypto" ? "logo-bitcoin" : m.kind === "bank" ? "business-outline" : m.kind === "card" ? "card-outline" : "wallet-outline"}
+                  <Option key={m.id} title={m.name} sub={m.kind === "crypto" ? "Crypto transfer" : "Manual transfer, checked by an admin"} icon={m.kind === "crypto" ? "logo-bitcoin" : /cash ?app/i.test(m.name) ? "cash-outline" : /paysend/i.test(m.name) ? "send-outline" : m.kind === "bank" ? "business-outline" : m.kind === "card" ? "card-outline" : "wallet-outline"}
                     onPress={() => void chooseMethod(m.id)} testID={`pay-method-${m.id}`} />
                 ))}
               </View>
@@ -355,6 +363,7 @@ const styles = StyleSheet.create({
   bad: { backgroundColor: glass.live },
   qrBox: { alignItems: "center", gap: 6, width: ph(130) },
   qrText: { color: "#E5D8FA", fontFamily: fonts.regular, fontSize: ph(8), textAlign: "center" },
+  contactRow: { flexDirection: "row", gap: 16, alignItems: "center" },
   input: { minHeight: ph(38), paddingHorizontal: 12, fontSize: ph(12), maxWidth: 360 },
   buttons: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
   button: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 12, borderWidth: 2, borderColor: glass.buttonEdge, backgroundColor: glass.button },
