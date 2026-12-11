@@ -101,7 +101,7 @@ test("saving a free-tier line sends the right request", async () => {
 });
 
 const ORDER = { reference: "CM-JK7Q-4F2XAB", plan_id: "tier1", plan_name: "Just Friends", months: 3, amount_cents: 2100, currency: "USD", method_id: "m1", method_name: "Skrill",
-  status: "submitted", txn_id: "7F3K29QX", created_at: 1800000000, expires_at: 1800172800, submitted_at: 1800001000, decided_at: null, decision_note: "", customer_note: "" };
+  status: "submitted", txn_id: "7F3K29QX", download_path: "/invoice/CM-JK7Q-4F2XAB/" + "ab".repeat(16), created_at: 1800000000, expires_at: 1800172800, submitted_at: 1800001000, decided_at: null, decision_note: "", customer_note: "" };
 const PAYMENTS = {
   "/admin/orders": { success: true, counts: { submitted: 1 }, alerts: { telegram: true, email: false },
     orders: [{ ...ORDER, username: "jake", user_id: "u1", proofs: 2, proof_ids: [4, 5], duplicate_txn: true }] },
@@ -142,6 +142,9 @@ test("Payment proofs: every tab renders, thumbnails load, and approving sends th
   await vm.runInContext("orderDetails('CM-JK7Q-4F2XAB')", context);
   const dialog = byId("dialogBody");
   assert.match(dialog.textContent, /Warning: This transaction ID was also used/);
+  const copies = dialog.all().filter((n) => n.tagName === "a").map((n) => n.href);
+  assert.ok(copies.includes("https://api.test/invoice/CM-JK7Q-4F2XAB/" + "ab".repeat(16) + ".pdf"));
+  assert.equal(copies.length, 6);
   assert.match(dialog.textContent, /saw \$21\.00 arrive|saw US\$21\.00 arrive|saw 21/);
   const forms = dialog.all().filter((n) => n.tagName === "form");
   const confirm = forms[0].all().find((n) => n.name === "confirmed");

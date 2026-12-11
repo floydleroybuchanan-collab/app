@@ -29,6 +29,11 @@ CREATE TABLE IF NOT EXISTS sub_orders (
  currency TEXT NOT NULL DEFAULT 'USD',
  method_id TEXT NOT NULL,
  method_name TEXT NOT NULL,
+ -- The payment details as shown when the invoice was made (later edits do not change old invoices).
+ method_details TEXT NOT NULL DEFAULT '',
+ method_instructions TEXT NOT NULL DEFAULT '',
+ -- Random key in the private download link of the invoice copy (PDF, PNG, ...).
+ download_key TEXT,
  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN('open','submitted','approved','rejected','expired','canceled')),
  txn_id TEXT,
  txn_key TEXT,

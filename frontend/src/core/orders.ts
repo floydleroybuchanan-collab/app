@@ -27,7 +27,25 @@ export type Order = {
   submitted_at: number | null;
   decided_at: number | null;
   decision_note: string;
+  /** Private link to the invoice copy page (no extension) on the account service. */
+  download_path: string | null;
 };
+
+/** Formats offered for the downloadable copy, in the order shown. */
+export const INVOICE_FORMATS = [
+  { ext: "pdf", label: "PDF", note: "To print or keep" },
+  { ext: "png", label: "PNG image", note: "For your photos" },
+  { ext: "svg", label: "SVG image", note: "Sharp at any size" },
+  { ext: "html", label: "Web page", note: "Opens in any browser" },
+  { ext: "txt", label: "Plain text", note: "Easy to copy from" },
+] as const;
+export type InvoiceFormat = (typeof INVOICE_FORMATS)[number]["ext"];
+
+/** Full address of the copy: the page with every format, or one file. */
+export function invoiceDownloadUrl(base: string, order: Order, format?: InvoiceFormat): string | null {
+  if (!order.download_path || !/^https:\/\//.test(base)) return null;
+  return base.replace(/\/$/, "") + order.download_path + (format ? "." + format : "");
+}
 export type OrdersPayload = { orders: Order[]; methods: PayMethod[]; plans: PlanSummary[]; accountCode: string; botUsername: string | null };
 
 const REFERENCE = /^CM-[A-Z0-9]{4}-[A-Z0-9]{6}$/;
@@ -49,6 +67,7 @@ export function sanitizeOrder(raw: unknown): Order | null {
     txn_id: typeof o.txn_id === "string" ? o.txn_id.slice(0, 100) : null,
     created_at: num(o.created_at), expires_at: num(o.expires_at), submitted_at: optNum(o.submitted_at), decided_at: optNum(o.decided_at),
     decision_note: str(o.decision_note, 300),
+    download_path: typeof o.download_path === "string" && /^\/invoice\/CM-[A-Z0-9]{4}-[A-Z0-9]{6}\/[0-9a-f]{32}$/.test(o.download_path) ? o.download_path : null,
   };
 }
 

@@ -3,7 +3,7 @@ import { appControls, recordServiceError } from './app-controls.js';
 import { webhook, botScheduled } from './bot-telegram.js';
 import { registerInvitedAccount } from "./registration-service.js";
 import { buildReferralSummary, createReferralInvitation, deleteReferralHistory, releaseReferralForAccount } from "./referral-service.js";
-import { ordersRoute, sweepOrders } from "./orders.js";
+import { invoiceDownload, ordersRoute, sweepOrders } from "./orders.js";
 import { entitlements, openSignup, redeemCode, startTrial, subscriptionSources, subscriptionsEnabled, sweepSubscriptions } from "./subscriptions.js";
 const DAY = 86400;
 const SESSION_DAYS = 30;
@@ -72,6 +72,7 @@ export default {
         if (!auth.ok) return auth.response;
         return json({ success: true, entitlements: await redeemCode(env, auth.user, await safeJson(request)) });
       }
+      if (path.startsWith("/invoice/") && request.method === "GET" && subscriptionsEnabled(env)) return await invoiceDownload(request, env);
       if ((path === "/orders" || path.startsWith("/orders/")) && subscriptionsEnabled(env)) {
         const auth = await requireUser(request, env);
         if (!auth.ok) return auth.response;

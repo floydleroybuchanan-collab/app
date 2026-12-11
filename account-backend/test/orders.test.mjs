@@ -167,3 +167,62 @@ test("payment methods are owner-managed and inactive ones cannot be used", async
   const list = await f.request("/admin/payment-methods", { token: f.ownerToken });
   assert.equal(list.body.methods[0].active, false);
 });
+
+test("each invoice has a private download link in five formats that turns into a receipt once paid", async () => {
+  const f = setup(); const skrill = await method(f, { name: "Skrill", kind: "wallet", details: "pay@example.test", instructions: "Exact amount please." }); const c = await customer(f);
+  const o = (await f.request("/orders", { method: "POST", token: c.token, body: { plan_id: "tier3", method_id: skrill } })).body.order;
+  assert.match(o.download_path, new RegExp("^/invoice/" + o.reference + "/[0-9a-f]{32}$"));
+  const get = (path) => (async () => { const { default: worker } = await import("../worker.js"); return worker.fetch(new Request("https://test.example" + path), f.env); })();
+
+  const page = await get(o.download_path);
+  assert.equal(page.status, 200); assert.match(page.headers.get("Content-Type"), /text\/html/);
+  assert.equal(page.headers.get("Content-Disposition"), null, "the page opens in the browser");
+  assert.match(page.headers.get("X-Robots-Tag"), /noindex/); assert.match(page.headers.get("Content-Security-Policy"), /default-src 'none'/);
+  const html = await page.text();
+  assert.match(html, /INVOICE/); assert.match(html, /UNPAID/); assert.match(html, /pay@example\.test/); assert.match(html, /Exact amount please\./);
+  for (const ext of ["pdf", "png", "svg", "html", "txt"]) assert.ok(html.includes(o.download_path + "." + ext), ext);
+
+  const pdf = await get(o.download_path + ".pdf");
+  assert.equal(pdf.headers.get("Content-Type"), "application/pdf");
+  assert.match(pdf.headers.get("Content-Disposition"), new RegExp(`attachment; filename="Charming-MediaLab-Invoice-${o.reference}\\.pdf"`));
+  const pdfText = Buffer.from(await pdf.arrayBuffer()).toString("latin1");
+  assert.ok(pdfText.startsWith("%PDF-1.4") && pdfText.trimEnd().endsWith("%%EOF")); assert.match(pdfText, /\(\$56\.00\) Tj/);
+  const xref = Number(pdfText.match(/startxref\n(\d+)/)[1]); assert.equal(pdfText.slice(xref, xref + 4), "xref", "the PDF index points to the right place");
+
+  const png = new Uint8Array(await (await get(o.download_path + ".png")).arrayBuffer());
+  assert.deepEqual([...png.slice(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  const { inflateSync } = await import("node:zlib");
+  const view = new DataView(png.buffer); const width = view.getUint32(16), height = view.getUint32(20);
+  let at = 8, idat = []; while (at < png.length) { const len = view.getUint32(at), type = String.fromCharCode(...png.slice(at + 4, at + 8)); if (type === "IDAT") idat.push(png.slice(at + 8, at + 8 + len)); at += 12 + len; }
+  assert.equal(inflateSync(Buffer.concat(idat)).length, (width + 1) * height, "the picture data is complete");
+
+  const svg = await (await get(o.download_path + ".svg")).text(); assert.match(svg, /^<\?xml/); assert.match(svg, /<svg[^>]+viewBox/);
+  const txt = await (await get(o.download_path + ".txt")).text(); assert.match(txt, /CHARMING MEDIALAB INVOICE/); assert.match(txt, new RegExp(o.reference));
+
+  // A wrong key, someone else's reference or an unknown format finds nothing.
+  assert.equal((await get(o.download_path.replace(/.$/, (ch) => ch === "0" ? "1" : "0"))).status, 404);
+  assert.equal((await get(o.download_path + ".exe")).status, 404);
+
+  await f.request("/orders/" + o.reference + "/paid", { method: "POST", token: c.token, body: { txn_id: "TX-5555" } });
+  await f.request("/admin/orders/" + o.reference + "/approve", { method: "POST", token: f.ownerToken, body: { confirmed: true } });
+  const receipt = await (await get(o.download_path + ".txt")).text();
+  assert.match(receipt, /CHARMING MEDIALAB RECEIPT/); assert.match(receipt, /Status: PAID/); assert.match(receipt, /TX-5555/);
+  assert.match((await get(o.download_path + ".pdf")).headers.get("Content-Disposition"), /Receipt/);
+
+  f.db.prepare("UPDATE sub_orders SET created_at=?, decided_at=? WHERE reference=?").run(NOW() - 400 * DAY, NOW() - 200 * DAY, o.reference);
+  assert.equal((await get(o.download_path)).status, 410, "old links stop working");
+  // Later edits to the payment method do not change old invoices.
+  await f.request("/admin/payment-methods/" + skrill, { method: "PUT", token: f.ownerToken, body: { details: "new@example.test" } });
+  assert.equal(f.db.prepare("SELECT method_details FROM sub_orders WHERE reference=?").get(o.reference).method_details, "pay@example.test");
+});
+
+test("the pixel font covers every printable character and odd text never breaks a file", async () => {
+  const docs = await import("../invoice-docs.js");
+  for (let c = 32; c < 127; c++) { const g = docs.glyph(String.fromCharCode(c)); assert.ok(g.length === 7 || g.length === 9); assert.ok(g.every((row) => /^[.#]{5}$/.test(row)), String.fromCharCode(c)); }
+  const model = docs.invoiceModel({ reference: "CM-AAAA-BBBBBB", plan_name: "Couch & Chill “Café” 🎬", months: 12, amount_cents: 7000, currency: "USD", method_name: "Revolut <b>",
+    method_details: "x".repeat(300), method_instructions: "(brackets) \\ back", status: "open", created_at: 1, expires_at: 2, txn_id: null }, { username: "<script>" });
+  assert.equal(docs.ascii("Café “ok” 🎬"), "Cafe \"ok\" ??");
+  assert.doesNotMatch(docs.renderHtml(model), /<script>|<b>/); assert.doesNotMatch(docs.renderSvg(model), /<script>|<b>/);
+  const pdf = Buffer.from(docs.renderPdf(model)).toString("latin1"); assert.match(pdf, /\\\(brackets\\\) \\\\ back/);
+  assert.ok((await docs.renderPng(model)).length > 1000);
+});

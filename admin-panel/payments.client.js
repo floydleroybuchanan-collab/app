@@ -76,6 +76,15 @@ async function orderDetails(reference) {
   }
   body.append(facts);
   for (const w of data.warnings) body.append(el("p", "Warning: " + w.text, "error"));
+  if (o.download_path) {
+    // The same private copy the customer downloads (it becomes a receipt once approved).
+    body.append(el("h3", o.status === "approved" ? "Receipt copy" : "Invoice copy"));
+    const links = el("p", undefined, "proof-row");
+    for (const [ext, label] of [["", "View"], ["pdf", "PDF"], ["png", "PNG"], ["svg", "SVG"], ["html", "Web page"], ["txt", "Text"]]) {
+      const a = el("a", label); a.href = API + o.download_path + (ext ? "." + ext : ""); a.target = "_blank"; a.rel = "noopener noreferrer"; links.append(a);
+    }
+    body.append(links);
+  }
   body.append(el("h3", "Screenshots"));
   const shots = el("div", undefined, "proof-row");
   for (const p of data.proofs) {

@@ -97,6 +97,13 @@ Your admin panel has a new **Plans & Lines** area:
    and earlier rejected payments. Screenshots are never stored by us: only Telegram's file id,
    fetched through the account service for logged-in approvers, and forgotten 30 days after a decision.
 
+6. Every invoice has a private download link (`/invoice/<reference>/<random key>`): a page with the
+   invoice and a button for each format (PDF, PNG, SVG, web page, plain text). On a TV the app shows a QR
+   code to that page; on a phone it opens the chosen format. After approval the same link gives a
+   RECEIPT. The link needs no login (the 128-bit key is the permission), is never indexed, and stops
+   working 180 days after the invoice was made or decided. The payment details on it are the ones
+   shown when the invoice was made, so later edits to a payment method never change old invoices.
+
 Mr. Charm commands for approvers (private chat): `/orders`, `/approve REF`, `/reject REF reason`,
 `/grant USERNAME PLAN [MONTHS]`. Customers: `/plans`, `/myinvoices`.
 
@@ -109,6 +116,7 @@ Mr. Charm commands for approvers (private chat): `/orders`, `/approve REF`, `/re
 | `GET /admin/orders/:ref/proofs/:id/image` | approvers | A screenshot (through the service) |
 | `POST /admin/orders/:ref/approve` `{confirmed:true}` / `reject` `{reason}` | approvers | Decide |
 | `GET/POST /admin/payment-methods`, `PUT …/:id` | owner edits | Ways to pay |
+| `GET /invoice/:ref/:key[.pdf|.png|.svg|.html|.txt]` | link holder | Invoice / receipt copy |
 
 ## Still to do
 - Automatic payment providers (Skrill, Revolut Business, card, crypto) that approve by themselves.

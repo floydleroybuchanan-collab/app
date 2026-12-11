@@ -17,6 +17,7 @@
 import { applyTime, entitlements, getPlan, publicPlans, recordPayment, subscriptionsEnabled } from "./subscriptions.js";
 import { telegram } from "./bot-telegram.js";
 import { settings } from "./bot-store.js";
+import { FORMATS, invoiceModel, renderInvoice } from "./invoice-docs.js";
 
 const HOUR = 3600, DAY = 86400;
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O or 1/I mix-ups
@@ -91,6 +92,8 @@ export function publicOrder(o) {
     status: o.status, txn_id: o.txn_id || null, created_at: Number(o.created_at), expires_at: Number(o.expires_at),
     submitted_at: o.submitted_at === null ? null : Number(o.submitted_at), decided_at: o.decided_at === null ? null : Number(o.decided_at),
     decision_note: o.status === "rejected" ? o.decision_note : "",
+    // Private link to download a copy (PDF, PNG, SVG, web page, text); add ".pdf" etc. for one file.
+    download_path: o.download_key ? `/invoice/${o.reference}/${o.download_key}` : null,
   };
 }
 
@@ -141,9 +144,10 @@ export async function createOrder(env, user, body) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const reference = `CM-${code}-${invoiceCode()}`;
     const id = crypto.randomUUID();
-    const result = await run(env, `INSERT OR IGNORE INTO sub_orders(id,reference,user_id,plan_id,plan_name,months,amount_cents,currency,method_id,method_name,status,created_at,expires_at)
-      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'open',?11,?12)`,
-    [id, reference, user.id, plan.id, plan.name, plan.months, plan.price_cents, plan.currency || "USD", method.id, method.name, at, at + orderHours(env) * HOUR]);
+    const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    const result = await run(env, `INSERT OR IGNORE INTO sub_orders(id,reference,user_id,plan_id,plan_name,months,amount_cents,currency,method_id,method_name,method_details,method_instructions,download_key,status,created_at,expires_at)
+      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'open',?14,?15)`,
+    [id, reference, user.id, plan.id, plan.name, plan.months, plan.price_cents, plan.currency || "USD", method.id, method.name, method.details || "", method.instructions || "", key, at, at + orderHours(env) * HOUR]);
     if (changed(result)) {
       await event(env, user.id, user.id, "order_created", { reference, plan: plan.id, amount_cents: plan.price_cents, method: method.id });
       return publicOrder(await first(env, "SELECT * FROM sub_orders WHERE id=?1", [id]));
@@ -357,6 +361,38 @@ async function tellCustomer(env, order, text) {
 
 async function botUsername(env) {
   try { const s = await settings(env); return s.enabled && s.bot_username ? String(s.bot_username).replace(/^@/, "") : null; } catch { return null; }
+}
+
+/* ---------------- Downloadable copies ---------------- */
+
+const LINK_DAYS = 180;
+const sameText = (a, b) => a.length === b.length && Array.from(a).reduce((x, c, i) => x | (c.charCodeAt(0) ^ b.charCodeAt(i)), 0) === 0;
+
+/**
+ * GET /invoice/:ref/:key        page with the invoice and a button per format
+ * GET /invoice/:ref/:key.pdf    (or .png .svg .html .txt) one file to download
+ * No login: the long random key in the link is the permission, so the customer
+ * can open it on their phone. Links stop working 180 days after the last change.
+ */
+export async function invoiceDownload(request, env) {
+  const match = new URL(request.url).pathname.match(/^\/invoice\/(CM-[A-Z0-9]{4}-[A-Z0-9]{6})\/([0-9a-f]{32})(?:\.(pdf|png|svg|html|txt))?$/);
+  const headers = { "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow", "Cache-Control": "private, max-age=60" };
+  const notFound = (text, status = 404) => new Response(text, { status, headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
+  if (!match) return notFound("Invoice not found.");
+  const order = await first(env, "SELECT * FROM sub_orders WHERE reference=?1", [match[1]]);
+  if (!order || !order.download_key || !sameText(order.download_key, match[2])) return notFound("Invoice not found.");
+  if (Math.max(Number(order.created_at), Number(order.decided_at || 0)) + LINK_DAYS * DAY < now()) return notFound("This download link has expired. Open the invoice in the app.", 410);
+  const current = await expireIfDue(env, order);
+  const user = await first(env, "SELECT username FROM users WHERE id=?1", [order.user_id]);
+  const model = invoiceModel(current, { username: user?.username, accountCode: await accountCode(order.user_id), botUsername: await botUsername(env) });
+  const base = `/invoice/${order.reference}/${order.download_key}`;
+  const format = match[3] || null;
+  const page = format ? null : { links: Object.entries(FORMATS).map(([ext, f]) => ({ href: base + "." + ext, label: f.label, note: f.note })) };
+  const body = await renderInvoice(format || "html", model, page);
+  const name = `Charming-MediaLab-${model.kind === "RECEIPT" ? "Receipt" : "Invoice"}-${order.reference}.${format || "html"}`;
+  return new Response(body, { headers: { ...headers, "Content-Type": FORMATS[format || "html"].type,
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    ...(format ? { "Content-Disposition": `attachment; filename="${name}"` } : {}) } });
 }
 
 /** Customer routes: GET /orders, POST /orders, POST /orders/:ref/paid, POST /orders/:ref/cancel */

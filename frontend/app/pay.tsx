@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { PurpleTvShell, useIconRailFocusBoundary } from "@/src/components/PurpleTvShell";
@@ -9,9 +9,10 @@ import { TvSettingsTextInput as TextInput } from "@/src/components/TvSettingsTex
 import { useTvBackHandler } from "@/src/hooks/use-tv-back-to-guide";
 import { useTvRouteEntryFocus } from "@/src/hooks/use-tv-route-entry-focus";
 import { useAuth } from "@/src/auth/AuthContext";
+import { ACCOUNT_API_BASE_URL } from "@/src/auth/accountApi";
 import { effectiveEntitlements, formatPrice } from "@/src/core/entitlements";
-import { liveOrders, orderStatusText, telegramProofLink, timeLeftText, type Order, type OrdersPayload } from "@/src/core/orders";
-import { fonts, glass, glassFocus, tvColors, ph } from "@/src/theme";
+import { INVOICE_FORMATS, invoiceDownloadUrl, liveOrders, orderStatusText, telegramProofLink, timeLeftText, type Order, type OrdersPayload } from "@/src/core/orders";
+import { fonts, glass, glassFocus, tvColors, ph, phoneUi } from "@/src/theme";
 
 type Step = "plan" | "method" | "invoice";
 const money = (cents: number, currency: string) => formatPrice({ price_cents: cents, currency });
@@ -107,6 +108,8 @@ export default function PayScreen() {
   const waiting = data ? liveOrders(data.orders) : [];
   const method = order && data ? data.methods.find((m) => m.id === order.method_id) : null;
   const proofLink = order ? telegramProofLink(data?.botUsername || null, order.reference) : null;
+  const copyPage = order ? invoiceDownloadUrl(ACCOUNT_API_BASE_URL, order) : null;
+  const download = (url: string | null) => { if (url) void Linking.openURL(url).catch(() => setMessage("Could not open the download. Try again.")); };
 
   return (
     <PurpleTvShell active="/settings">
@@ -171,6 +174,31 @@ export default function PayScreen() {
                   ) : null}
                 </View>
               </View>
+              {copyPage ? (
+                <>
+                  <Text style={styles.section}>{order.status === "approved" ? "Download your receipt" : "Download a copy"}</Text>
+                  <View style={styles.card} testID="pay-download">
+                    {phoneUi ? (
+                      <>
+                        <Text style={styles.help}>Choose a format. Once your payment is approved, the same link gives you a receipt.</Text>
+                        <View style={styles.buttons}>
+                          {INVOICE_FORMATS.map((f) => <Button key={f.ext} icon={f.ext === "pdf" ? "document-text-outline" : f.ext === "png" || f.ext === "svg" ? "image-outline" : f.ext === "html" ? "globe-outline" : "reader-outline"}
+                            label={f.label} onPress={() => download(invoiceDownloadUrl(ACCOUNT_API_BASE_URL, order, f.ext))} testID={`pay-download-${f.ext}`} />)}
+                        </View>
+                      </>
+                    ) : (
+                      <View style={styles.invoiceRow}>
+                        <LocalQrCode value={copyPage} size={ph(112)} />
+                        <View style={styles.invoiceMain}>
+                          <Text style={styles.help}>Scan with your phone to download this {order.status === "approved" ? "receipt" : "invoice"}.</Text>
+                          <Text style={styles.note}>{INVOICE_FORMATS.map((f) => f.label).join(" · ")}</Text>
+                          <Text style={styles.note}>The link is private to you. Once your payment is approved it gives you a receipt.</Text>
+                        </View>
+                      </View>
+                    )}
+                  </View>
+                </>
+              ) : null}
               {["open", "submitted"].includes(order.status) ? (
                 <>
                   <Text style={styles.section}>{order.status === "open" ? "After you pay" : "Change the transaction ID"}</Text>

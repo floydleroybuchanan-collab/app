@@ -50,3 +50,14 @@ test("the Pay for a plan screen is wired to the Upgrade page and the account ser
   assert.match(pay, /LocalQrCode value=\{proofLink\}/); assert.match(pay, /useTvBackHandler\(back\)/); assert.match(pay, /setInterval\(\(\) => \{ void load\(\); \}, 60_000\)/);
   assert.match(pay, /PurpleTvShell active="\/settings"/); assert.match(pay, /focused && styles\.focused/);
 });
+
+test("the invoice copy link is built only from a valid private path, for each format", () => {
+  const path = "/invoice/CM-JK7Q-4F2XAB/" + "a1".repeat(16);
+  const order = orders.sanitizeOrder({ ...ORDER, download_path: path });
+  assert.equal(order.download_path, path);
+  assert.equal(orders.invoiceDownloadUrl("https://api.example/", order), "https://api.example" + path);
+  assert.equal(orders.invoiceDownloadUrl("https://api.example", order, "pdf"), "https://api.example" + path + ".pdf");
+  assert.equal(orders.invoiceDownloadUrl("http://api.example", order), null, "never over plain http");
+  assert.deepEqual(orders.INVOICE_FORMATS.map((f) => f.ext), ["pdf", "png", "svg", "html", "txt"]);
+  for (const bad of ["https://evil.example/x", "/invoice/CM-JK7Q-4F2XAB/short", "/invoice/../../x"]) assert.equal(orders.sanitizeOrder({ ...ORDER, download_path: bad }).download_path, null);
+});
