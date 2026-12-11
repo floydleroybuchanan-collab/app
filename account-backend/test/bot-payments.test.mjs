@@ -119,7 +119,7 @@ test("admins linked only through the panel's Telegram contact get alerts and can
   f.db.prepare("INSERT INTO account_telegram_contacts(user_id,username,telegram_id,updated_at) VALUES(?,?,?,?)").run(OWNER, "ownerhandle", "9001", NOW());
   f.db.prepare("INSERT INTO bot_members(telegram_id,name,username,status,updated_at,dm_started) VALUES('9001','Owner','ownerhandle','member',?,1)").run(NOW());
   await handleUpdate(f.env, dm("4242", { text: f.order.reference + " txn 55AA66BB" }), configuration);
-  assert.ok(f.texts("9001").some((t) => /needs verifying/.test(t) && /\$40\.00/.test(t)), "the owner gets the alert with the amount");
+  assert.ok(f.texts("9001").some((t) => /needs verifying/.test(t) && /\$24\.00/.test(t)), "the owner gets the alert with the amount");
   await handleUpdate(f.env, press("9001", "pay:yes:" + f.order.reference), configuration);
   assert.match(f.texts("9001").at(-1), /approved by owner/);
 });

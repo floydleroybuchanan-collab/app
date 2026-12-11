@@ -231,3 +231,18 @@ nothing interrupts; the moment playback ends (back in VOD menus, the Guide, Home
 the update card appears with no Later button, Back cannot close it, and it comes back every time
 playback ends, until the new version is installed. This does not apply to 2.7.1 and older apps already
 installed (they cannot be changed remotely): for those, choose Soft or Strict in App controls.
+
+## Prices (starting point; edit any time in Plans & Lines → Plans)
+| Tier | Name | Length | Price | Family & Friend invites |
+|---|---|---|---|---|
+| 0 | Breadcrumbs (free) | — | Free: limited Live TV, VOD locked | — |
+| 1 | Just Friends | 1 month | $10 | — |
+| 2 | We're Talking Now | 3 months | $24 | — |
+| 3 | Fourplay | 9 months | $65 | — |
+| 4 | Couch & Chill | 12 months | $75 | 1 per purchase (7 months for the friend) |
+| 5 | We're Dating Now | 24 months | $115 | 2 per purchase (12 months each) |
+
+## Free tier line
+Plans & Lines → Lines → Add a free-tier line → M3U, playlist
+`https://dearbulut.github.io/iptv/playlists/country/us.m3u`. The guide address can be left empty: it is
+read from the playlist (`https://dearbulut.github.io/iptv/epg/us.xml.gz`). Edit or replace the line any time.

@@ -20,11 +20,11 @@ CREATE TABLE IF NOT EXISTS sub_plans (
 -- Tier names and prices are the owner's starting point; edit them in the admin panel.
 INSERT OR IGNORE INTO sub_plans(id,name,tier,months,price_cents,connections,profiles,features,public) VALUES
  ('free',  'Breadcrumbs',        0,  0,     0, 1, 1, '["free_channels"]', 1),
- ('tier1', 'Just Friends',       1,  3,  2100, 1, 2, '["supplied_channels","vod","multiview"]', 1),
- ('tier2', 'We''re Talking Now', 2,  6,  4000, 2, 3, '["supplied_channels","vod","multiview"]', 1),
- ('tier3', 'Fourplay',           3,  9,  5600, 2, 4, '["supplied_channels","vod","multiview"]', 1),
- ('tier4', 'Couch & Chill',      4, 12,  7000, 3, 5, '["supplied_channels","vod","multiview","priority_support"]', 1),
- ('tier5', 'We''re Dating Now',  5, 24, 12000, 4, 5, '["supplied_channels","vod","multiview","priority_support","early_access"]', 1),
+ ('tier1', 'Just Friends',       1,  1,  1000, 1, 2, '["supplied_channels","vod","multiview"]', 1),
+ ('tier2', 'We''re Talking Now', 2,  3,  2400, 2, 3, '["supplied_channels","vod","multiview"]', 1),
+ ('tier3', 'Fourplay',           3,  9,  6500, 2, 4, '["supplied_channels","vod","multiview"]', 1),
+ ('tier4', 'Couch & Chill',      4, 12,  7500, 3, 5, '["supplied_channels","vod","multiview","priority_support"]', 1),
+ ('tier5', 'We''re Dating Now',  5, 24, 11500, 4, 5, '["supplied_channels","vod","multiview","priority_support","early_access"]', 1),
  ('legacy','Member',            99,  0,     0, 5, 5, '["supplied_channels","vod","multiview","priority_support","early_access"]', 0);
 
 -- One row per viewer account once subscriptions are on.

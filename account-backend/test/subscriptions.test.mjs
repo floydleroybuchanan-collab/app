@@ -77,15 +77,15 @@ test("a 7-day trial unlocks paid features once per account and per device, then 
 test("gift codes add stacking time once, wrong codes are limited", async () => {
   const f = on(fixture());
   const made = await f.request("/admin/subscription-codes", { method: "POST", token: f.ownerToken, body: { plan_id: "tier1", count: 2, note: "test" } });
-  assert.equal(made.status, 201); assert.equal(made.body.codes.length, 2); assert.equal(made.body.months, 3);
+  assert.equal(made.status, 201); assert.equal(made.body.codes.length, 2); assert.equal(made.body.months, 1);
   const listed = await f.request("/admin/subscription-codes", { token: f.ownerToken });
   assert.equal(JSON.stringify(listed.body).includes(made.body.codes[0]), false, "plain codes are never stored");
   const t = (await signup(f, "gifted")).body.token;
   const first = (await f.request("/redeem", { method: "POST", token: t, body: { code: made.body.codes[0].toLowerCase() } })).body.entitlements;
   assert.equal(first.status, "active"); assert.equal(first.plan.id, "tier1");
-  assert.equal(first.paid_until, addMonths(NOW(), 3));
+  assert.equal(first.paid_until, addMonths(NOW(), 1));
   const second = (await f.request("/redeem", { method: "POST", token: t, body: { code: made.body.codes[1] } })).body.entitlements;
-  assert.equal(second.paid_until, addMonths(addMonths(NOW(), 3), 3), "time stacks");
+  assert.equal(second.paid_until, addMonths(addMonths(NOW(), 1), 1), "time stacks");
   assert.equal((await f.request("/redeem", { method: "POST", token: t, body: { code: made.body.codes[0] } })).status, 409);
   for (let i = 0; i < 9; i++) await f.request("/redeem", { method: "POST", token: t, body: { code: "WRONG-CODE-0000" } });
   assert.equal((await f.request("/redeem", { method: "POST", token: t, body: { code: "WRONG-CODE-0001" } })).status, 429);
@@ -254,4 +254,17 @@ test("unlimited accounts keep full access with no end date; Unlimited set later 
   assert.equal((await f.request("/admin/users/" + reg.body.user.id, { method: "PATCH", token: f.ownerToken, body: { expires_at: null } })).status, 200);
   const after = (await f.request("/me/entitlements", { token: reg.body.token })).body.entitlements;
   assert.equal(after.status, "legacy"); assert.equal(after.paid_until, null);
+});
+
+test("an M3U free line without a guide address uses the guide its playlist names", async () => {
+  const f = on(fixture());
+  f.env.PLAYLIST_FETCH = async () => new Response('#EXTM3U x-tvg-url="https://dearbulut.github.io/iptv/epg/us.xml.gz"\n#EXTINF:-1,Channel\nhttps://example.test/1.m3u8\n', { status: 206 });
+  const r = await f.request("/admin/subscription-lines", { method: "POST", token: f.ownerToken, body: { free_tier: true, kind: "m3u", playlist_url: "https://dearbulut.github.io/iptv/playlists/country/us.m3u", connections: 10, label: "Free US" } });
+  assert.equal(r.status, 201); assert.equal(r.body.line.epg_url, "https://dearbulut.github.io/iptv/epg/us.xml.gz");
+  f.env.PLAYLIST_FETCH = async () => new Response("#EXTM3U\n#EXTINF:-1,X\nhttps://example.test/x.m3u8\n");
+  const none = await f.request("/admin/subscription-lines", { method: "POST", token: f.ownerToken, body: { free_tier: true, kind: "m3u", playlist_url: "https://example.test/list.m3u", connections: 1 } });
+  assert.equal(none.status, 400); assert.match(none.body.error, /doesn't name a guide/);
+  const plans = (await f.request("/admin/subscription-plans", { token: f.ownerToken })).body.plans;
+  assert.deepEqual(plans.filter((p) => p.tier > 0 && p.tier < 9).map((p) => [p.id, p.months, p.price_cents]),
+    [["tier1", 1, 1000], ["tier2", 3, 2400], ["tier3", 9, 6500], ["tier4", 12, 7500], ["tier5", 24, 11500]]);
 });

@@ -104,8 +104,8 @@ test("payments: change method before paying, undo an approval, reopen a rejectio
 
   const money = await f.request("/admin/subscription-money", { token: f.ownerToken });
   assert.equal(money.status, 200);
-  assert.ok(money.body.rows.some((r) => r.method === "Skrill" && r.status === "paid" && r.cents === 4000));
-  assert.ok(money.body.rows.some((r) => r.method === "Revolut" && r.status === "refunded" && r.cents === 2100));
+  assert.ok(money.body.rows.some((r) => r.method === "Skrill" && r.status === "paid" && r.cents === 2400));
+  assert.ok(money.body.rows.some((r) => r.method === "Revolut" && r.status === "refunded" && r.cents === 1000));
   assert.equal((await f.request("/admin/subscription-money", { token: checker.token })).status, 403, "owner only");
   const csv = await (await import("../worker.js")).default.fetch(new Request("https://t.example/admin/subscription-money.csv", { headers: { Authorization: "Bearer " + f.ownerToken } }), f.env);
   assert.match(csv.headers.get("Content-Disposition"), /attachment; filename="Charming-MediaLab-payments-/);
@@ -113,7 +113,7 @@ test("payments: change method before paying, undo an approval, reopen a rejectio
   assert.deepEqual([...bytes.slice(0, 3)], [0xef, 0xbb, 0xbf], "marked UTF-8 so Excel shows names correctly");
   const text = new TextDecoder().decode(bytes);
   assert.match(text, /^Date \(UTC\),Customer,Plan,Paid with,Reference,Amount,Currency,Status/);
-  assert.match(text, new RegExp(`payer,Just Friends,Revolut,${o.reference},21\\.00,USD,refunded`));
+  assert.match(text, new RegExp(`payer,Just Friends,Revolut,${o.reference},10\\.00,USD,refunded`));
 });
 
 test("update required: old apps get no channels but still get the update notice; new apps are unaffected", async () => {
@@ -143,7 +143,7 @@ test("only the owner sees money amounts; admins see the customer, tier, length a
   f.sent.length = 0;
   await f.request(`/orders/${o.reference}/paid`, { method: "POST", token: c.token, body: { txn_id: "SK-4242" } });
   const ownerAlert = texts(f, "555")[0], staffAlert = texts(f, "666")[0];
-  assert.match(ownerAlert, /Amount: \$56\.00 by Skrill/);
+  assert.match(ownerAlert, /Amount: \$65\.00 by Skrill/);
   assert.doesNotMatch(staffAlert, /\$|56/); assert.match(staffAlert, /Fourplay \(9 months\)/); assert.match(staffAlert, /owner has confirmed/);
 
   const staffList = (await f.request("/admin/orders", { token: checker.token })).body;
@@ -151,7 +151,7 @@ test("only the owner sees money amounts; admins see the customer, tier, length a
   assert.equal(staffList.orders[0].amount_cents, undefined); assert.equal(staffList.orders[0].download_path, undefined); assert.equal(staffList.orders[0].months, 9);
   const staffDetails = (await f.request(`/admin/orders/${o.reference}`, { token: checker.token })).body;
   assert.equal(staffDetails.order.amount_cents, undefined); assert.equal(staffDetails.order.status, "submitted");
-  assert.equal((await f.request("/admin/orders", { token: f.ownerToken })).body.orders[0].amount_cents, 5600);
+  assert.equal((await f.request("/admin/orders", { token: f.ownerToken })).body.orders[0].amount_cents, 6500);
 });
 
 test("the app hears about a payment decision too (not only Telegram)", async () => {

@@ -72,7 +72,7 @@ test("a linked customer pays entirely in Mr. Charm: plan, way to pay, invoice, p
   await handleUpdate(f.env, press("777", "buy:m:tier3:" + f.method), configuration);
   const inv = f.last("777");
   const ref = inv.body.text.match(/CM-[A-Z0-9]{4}-[A-Z0-9]{6}/)[0];
-  assert.match(inv.body.text, /Amount: \$56\.00/); assert.match(inv.body.text, /Pay to: \$CharmingMedia/); assert.match(inv.body.text, /Put your reference in the For note/);
+  assert.match(inv.body.text, /Amount: \$65\.00/); assert.match(inv.body.text, /Pay to: \$CharmingMedia/); assert.match(inv.body.text, /Put your reference in the For note/);
   const links = f.buttons(inv).map((b) => b.url || b.callback_data);
   assert.ok(links.some((l) => /^https:\/\/api\.example\.test\/invoice\/CM-.*\/[0-9a-f]{32}$/.test(l)), "download link");
   assert.ok(links.includes("https://wa.me/message/STCRVBTJ5BA6E1") && links.includes("https://t.me/CharmOwner"), "direct contact links");
@@ -95,7 +95,7 @@ test("unlinked people are told how to link; customers cannot use admin commands;
   await handleUpdate(f.env, dm("999", { text: "/pay" }), configuration);
   assert.match(f.texts("999").at(-1), /Link Mr\. Charm/);
   await handleUpdate(f.env, dm("999", { text: "/plans" }), configuration);
-  assert.match(f.texts("999").at(-1), /Fourplay: \$56\.00 for 9 months/); assert.match(f.texts("999").at(-1), /Couch & Chill.*\+1 Family & Friend invite/);
+  assert.match(f.texts("999").at(-1), /Fourplay: \$65\.00 for 9 months/); assert.match(f.texts("999").at(-1), /Couch & Chill.*\+1 Family & Friend invite/);
   await link(f, "777");
   await handleUpdate(f.env, dm("777", { text: "/money" }), configuration);
   assert.match(f.texts("777").at(-1), /for Charming MediaLab admins/);

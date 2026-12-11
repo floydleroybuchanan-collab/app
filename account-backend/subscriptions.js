@@ -520,6 +520,24 @@ function codeText() {
   return raw.match(/.{4}/g).join("-");
 }
 
+/** The guide address a playlist names in its first line (#EXTM3U x-tvg-url="..." or url-tvg="..."). */
+export async function guideFromPlaylist(env, playlistUrl) {
+  try {
+    const response = await (env.PLAYLIST_FETCH || fetch)(playlistUrl, { headers: { Range: "bytes=0-4095" }, signal: AbortSignal.timeout(10000) });
+    if (!response.ok && response.status !== 206) return null;
+    const head = (await response.text()).slice(0, 4096);
+    const m = head.match(/#EXTM3U[^\n]*?(?:x-tvg-url|url-tvg)="([^"\s,]+)/i);
+    return m ? httpUrl(m[1])?.toString() || null : null;
+  } catch { return null; }
+}
+/** An M3U line saved without a guide gets the one its playlist names, or is refused. */
+async function withGuide(env, input) {
+  if (input.kind !== "m3u" || input.epg_url) return input;
+  const guide = await guideFromPlaylist(env, input.secret.playlist_url);
+  if (!guide) fail("This playlist doesn't name a guide. Add its guide (EPG) address too.");
+  return { ...input, epg_url: guide };
+}
+
 function lineInput(body) {
   const kind = body.kind === "m3u" ? "m3u" : body.kind === "xtream" ? "xtream" : fail("kind must be xtream or m3u.");
   const connections = Number.isInteger(body.connections) ? body.connections : 1;
@@ -534,8 +552,8 @@ function lineInput(body) {
   } else {
     const playlist = httpUrl(body.playlist_url);
     if (!playlist) fail("M3U lines need an http(s) playlist address.");
-    // The app only accepts a supplied playlist together with its guide.
-    if (!epg) fail("M3U lines need a guide (EPG) address too.");
+    // The app only accepts a supplied playlist together with its guide. A missing guide is
+    // looked up in the playlist itself (#EXTM3U x-tvg-url="...") before the line is saved.
     secret = { playlist_url: playlist.toString() };
   }
   const expires = body.expires_at === null || body.expires_at === undefined ? null : Math.floor(Number(body.expires_at));
@@ -802,7 +820,7 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
   if (path === "/admin/subscription-lines" && method === "POST") {
     if (!hasLineKey(env)) fail("Customer lines need the LINE_SECRET_KEY setting (32 random bytes, base64) on the account server.", 412, "no_line_key");
     const body = await safeJson(request);
-    const input = lineInput(body);
+    const input = await withGuide(env, lineInput(body));
     const freeTier = body.free_tier === true;
     const userId = body.user_id && !freeTier ? String(body.user_id) : null;
     if (userId && !await first(env, "SELECT id FROM users WHERE id=?1 AND role='user'", [userId])) fail("Account not found.", 404);
@@ -841,7 +859,7 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
       await done(body.free === true ? "subscription_line_made_free" : "subscription_line_free_removed", null, { line: line.id });
     } else if (action === "update") {
       if (!hasLineKey(env)) fail("Customer lines need the LINE_SECRET_KEY setting (32 random bytes, base64) on the account server.", 412, "no_line_key");
-      const input = lineInput(await safeJson(request));
+      const input = await withGuide(env, lineInput(await safeJson(request)));
       await run(env, `UPDATE sub_lines SET kind=?2,hint=?3,secret=?4,epg_url=?5,connections=?6,reseller_ref=?7,label=?8,expires_at=?9,updated_at=?10 WHERE id=?1`,
         [line.id, input.kind, input.hint, await sealSecret(env, input.secret), input.epg_url, input.connections, input.reseller_ref, input.label, input.expires_at, at]);
       await done("subscription_line_updated", line.user_id, { line: line.id });

@@ -49,7 +49,7 @@ test("an invoice carries the customer's own code, repeats for the same choice, a
   assert.equal(made.status, 201);
   const o = made.body.order;
   assert.match(o.reference, new RegExp("^CM-" + start.body.account_code + "-[A-Z0-9]{6}$"));
-  assert.equal(o.amount_cents, 5600); assert.equal(o.months, 9); assert.equal(o.status, "open");
+  assert.equal(o.amount_cents, 6500); assert.equal(o.months, 9); assert.equal(o.status, "open");
   assert.ok(o.expires_at - NOW() > 47 * 3600);
   const again = await f.request("/orders", { method: "POST", token: c.token, body: { plan_id: "tier3", method_id: skrill } });
   assert.equal(again.body.order.reference, o.reference, "same plan and method gives the same invoice");
@@ -186,7 +186,7 @@ test("each invoice has a private download link in five formats that turns into a
   assert.equal(pdf.headers.get("Content-Type"), "application/pdf");
   assert.match(pdf.headers.get("Content-Disposition"), new RegExp(`attachment; filename="Charming-MediaLab-Invoice-${o.reference}\\.pdf"`));
   const pdfText = Buffer.from(await pdf.arrayBuffer()).toString("latin1");
-  assert.ok(pdfText.startsWith("%PDF-1.4") && pdfText.trimEnd().endsWith("%%EOF")); assert.match(pdfText, /\(\$56\.00\) Tj/);
+  assert.ok(pdfText.startsWith("%PDF-1.4") && pdfText.trimEnd().endsWith("%%EOF")); assert.match(pdfText, /\(\$65\.00\) Tj/);
   const xref = Number(pdfText.match(/startxref\n(\d+)/)[1]); assert.equal(pdfText.slice(xref, xref + 4), "xref", "the PDF index points to the right place");
 
   const png = new Uint8Array(await (await get(o.download_path + ".png")).arrayBuffer());
