@@ -119,12 +119,14 @@ export default {
       return json({ success: false, error: "Route not found." }, 404);
     } catch (error) {
       const status = Number(error?.status || 500);
-      if (status >= 500) {
+      // A deliberate answer (it carries a reason code, e.g. "free_unavailable") is not a fault.
+      const deliberate = !!error?.code;
+      if (status >= 500 && !deliberate) {
         console.error(JSON.stringify({event:'account_service_error',status}));
         if(ctx) ctx.waitUntil(recordServiceError(env)); else await recordServiceError(env);
       }
-      return json({ success: false, error: status >= 500 ? "The account service could not complete this request." : error.message,
-        ...(status < 500 && error?.code ? { code: String(error.code) } : {}) }, status);
+      return json({ success: false, error: status >= 500 && !deliberate ? "The account service could not complete this request." : error.message,
+        ...(deliberate ? { code: String(error.code) } : {}) }, status);
     }
   },
 

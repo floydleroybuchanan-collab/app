@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS sub_plans (
 
 -- Tier names and prices are the owner's starting point; edit them in the admin panel.
 INSERT OR IGNORE INTO sub_plans(id,name,tier,months,price_cents,connections,profiles,features,public) VALUES
- ('free',  'Breadcrumbs',        0,  0,     0, 1, 1, '[]', 1),
+ ('free',  'Breadcrumbs',        0,  0,     0, 1, 1, '["free_channels"]', 1),
  ('tier1', 'Just Friends',       1,  3,  2100, 1, 2, '["supplied_channels","vod","multiview"]', 1),
  ('tier2', 'We''re Talking Now', 2,  6,  4000, 2, 3, '["supplied_channels","vod","multiview"]', 1),
  ('tier3', 'Fourplay',           3,  9,  5600, 2, 4, '["supplied_channels","vod","multiview"]', 1),
@@ -39,11 +39,14 @@ CREATE TABLE IF NOT EXISTS sub_accounts (
 );
 CREATE INDEX IF NOT EXISTS idx_sub_accounts_due ON sub_accounts(status,paid_until);
 
--- A customer's own line from the reseller. Secrets are stored encrypted.
+-- Reseller lines: a customer's own line, or a free-tier line shared by free
+-- accounts (only the channels the owner chose). Secrets are stored encrypted.
 CREATE TABLE IF NOT EXISTS sub_lines (
  id TEXT PRIMARY KEY,
  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+ role TEXT NOT NULL DEFAULT 'customer' CHECK(role IN('customer','free')),
  kind TEXT NOT NULL CHECK(kind IN('xtream','m3u')),
+ hint TEXT,                                   -- safe to show: masked username or playlist host
  secret TEXT NOT NULL,                        -- encrypted JSON: server, username, password or playlist URL
  epg_url TEXT,
  connections INTEGER NOT NULL DEFAULT 1,
@@ -55,6 +58,7 @@ CREATE TABLE IF NOT EXISTS sub_lines (
  updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sub_lines_user ON sub_lines(user_id,status);
+CREATE INDEX IF NOT EXISTS idx_sub_lines_role ON sub_lines(role,status);
 
 -- Work for the reseller panel when lines are made by hand (manual adapter).
 CREATE TABLE IF NOT EXISTS sub_line_tasks (

@@ -13,7 +13,8 @@ import { effectiveEntitlements, formatPrice, type PlanFeature, type PlanSummary 
 import { fonts, glass, glassFocus, tvColors, ph } from "@/src/theme";
 
 const FEATURE_TEXT: Record<PlanFeature, string> = {
-  supplied_channels: "Live TV channels included",
+  supplied_channels: "All Live TV channels",
+  free_channels: "A selection of free Live TV channels",
   vod: "Video OnDemand",
   multiview: "Multiview (several channels at once)",
   priority_support: "Priority support",
@@ -107,7 +108,7 @@ export default function UpgradeScreen() {
                 {ent.features?.length ? (
                   <View style={styles.list}>{ent.features.map((f) => <Line key={f} text={FEATURE_TEXT[f]} />)}</View>
                 ) : (
-                  <Text style={styles.note}>The free plan has your own playlists, the TV Guide and the player. Live TV channels and Video OnDemand come with a paid plan.</Text>
+                  <Text style={styles.note}>The free plan has your own playlists, the TV Guide and the player. All Live TV channels and Video OnDemand come with a paid plan.</Text>
                 )}
               </View>
 

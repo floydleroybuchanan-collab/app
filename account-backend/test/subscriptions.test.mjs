@@ -43,10 +43,11 @@ test("open sign-up gives the free tier: no supplied channels, one device, and is
   const r = await signup(f, "freebie");
   assert.equal(r.status, 201); assert.equal(r.body.user.expires_at, null); assert.equal(r.body.user.max_sessions, 1);
   const ent = (await f.request("/me/entitlements", { token: r.body.token })).body.entitlements;
-  assert.equal(ent.status, "free"); assert.deepEqual(ent.features, []); assert.equal(ent.trial.available, true);
+  assert.equal(ent.status, "free"); assert.deepEqual(ent.features, ["free_channels"]); assert.equal(ent.trial.available, true);
   assert.ok(ent.plans.length >= 6 && ent.plans.every((p) => p.public));
   const access = await f.request("/content/access", { token: r.body.token });
-  assert.equal(access.status, 403); assert.equal(access.body.code, "plan_required");
+  // No free-tier line set up yet: free accounts get no channels (never the paid ones).
+  assert.equal(access.status, 503); assert.equal(access.body.code, "free_unavailable");
   assert.equal((await signup(f, "freebie")).status, 409);
   await signup(f); await signup(f);
   assert.equal((await signup(f)).status, 429, "fourth sign-up from one network on one day");
@@ -70,7 +71,7 @@ test("a 7-day trial unlocks paid features once per account and per device, then 
   assert.equal(await sweepSubscriptions(f.env), 1);
   const after = (await f.request("/me/entitlements", { token: a })).body.entitlements;
   assert.equal(after.status, "free"); assert.equal(after.trial.available, false);
-  assert.equal((await f.request("/content/access", { token: a })).status, 403);
+  assert.equal((await f.request("/content/access", { token: a })).body.code, "free_unavailable");
 });
 
 test("gift codes add stacking time once, wrong codes are limited", async () => {
@@ -106,7 +107,7 @@ test("a customer's own line replaces the shared sources; secrets stay encrypted 
   assert.equal(access.body.content.primary.playlist_url, access.body.content.sources[0].playlist_url);
   await f.request(`/admin/subscriptions/${id}/end`, { method: "POST", token: f.ownerToken });
   assert.equal(f.db.prepare("SELECT status FROM sub_lines WHERE id=?").get(added.body.line.id).status, "disabled");
-  assert.equal((await f.request("/content/access", { token: t })).status, 403);
+  assert.equal((await f.request("/content/access", { token: t })).body.code, "free_unavailable");
   const keyless = on(fixture(), { LINE_SECRET_KEY: "" });
   const r = await keyless.request("/admin/subscription-lines", { method: "POST", token: keyless.ownerToken, body: { kind: "m3u", playlist_url: "http://x.example.test/p.m3u", epg_url: "http://x.example.test/epg.xml" } });
   assert.equal(r.status, 412); assert.equal(r.body.code, "no_line_key");
@@ -151,4 +152,58 @@ test("the scheduled job sweeps due plans only when switched on", async () => {
   await worker.scheduled({}, f.env, { waitUntil: (p) => waits.push(p) });
   await Promise.all(waits);
   assert.equal(f.db.prepare("SELECT status FROM sub_accounts WHERE user_id=?").get(signed.body.user.id).status, "free");
+});
+
+test("free accounts get only the owner's free-tier line(s), spread evenly; paid accounts never get it", async () => {
+  const f = on(fixture(), { SIGNUP_PER_IP_DAY: "20" });
+  const add = (body) => f.request("/admin/subscription-lines", { method: "POST", token: f.ownerToken, body });
+  const one = await add({ free_tier: true, kind: "xtream", server_url: "http://free.example.test", username: "freeone", password: "pw1", connections: 10, label: "Free A" });
+  assert.equal(one.status, 201); assert.equal(one.body.line.role, "free"); assert.equal(one.body.line.status, "active"); assert.equal(one.body.line.user_id, null);
+  assert.equal(one.body.line.hint, "free.example.test · fre•••");
+  const users = [];
+  for (let i = 0; i < 6; i++) users.push((await signup(f, "freeuser" + i)).body.token);
+  for (const t of users) {
+    const access = await f.request("/content/access", { token: t });
+    assert.equal(access.status, 200); assert.equal(access.body.content.sources.length, 1);
+    assert.match(access.body.content.sources[0].playlist_url, /^http:\/\/free\.example\.test\/get\.php\?username=freeone/);
+  }
+  await add({ free_tier: true, kind: "xtream", server_url: "http://free2.example.test", username: "freetwo", password: "pw2", connections: 10 });
+  const hosts = new Set();
+  for (const t of users) hosts.add(new URL((await f.request("/content/access", { token: t })).body.content.sources[0].playlist_url).host);
+  assert.equal(hosts.size, 2, "free accounts spread across both free lines");
+  const again = new URL((await f.request("/content/access", { token: users[0] })).body.content.sources[0].playlist_url).host;
+  assert.equal(again, new URL((await f.request("/content/access", { token: users[0] })).body.content.sources[0].playlist_url).host, "each account keeps its line");
+  // A paying account gets the paid sources, never a free line.
+  const payer = await signup(f, "payer2");
+  await f.request(`/admin/subscriptions/${payer.body.user.id}/grant`, { method: "POST", token: f.ownerToken, body: { plan_id: "tier1", months: 3 } });
+  const paid = await f.request("/content/access", { token: payer.body.token });
+  assert.equal(paid.body.content.sources.length, 2); assert.equal(JSON.stringify(paid.body).includes("free.example.test"), false);
+  // Switching the free lines off: free accounts stay signed in with no channels.
+  for (const line of (await f.request("/admin/subscription-lines", { token: f.ownerToken })).body.lines.filter((l) => l.role === "free"))
+    await f.request(`/admin/subscription-lines/${line.id}/disable`, { method: "POST", token: f.ownerToken });
+  const off = await f.request("/content/access", { token: users[0] });
+  assert.equal(off.status, 503); assert.equal(off.body.code, "free_unavailable");
+  // Lines can be edited, enabled, moved off the free tier, and deleted once off.
+  const id = one.body.line.id;
+  const updated = await f.request(`/admin/subscription-lines/${id}/update`, { method: "POST", token: f.ownerToken, body: { kind: "m3u", playlist_url: "http://m3u.example.test/free.m3u", epg_url: "http://m3u.example.test/epg.xml", connections: 5 } });
+  assert.equal(updated.body.line.hint, "m3u.example.test"); assert.equal(updated.body.line.connections, 5);
+  assert.equal((await f.request(`/admin/subscription-lines/${id}/enable`, { method: "POST", token: f.ownerToken })).body.line.status, "active");
+  assert.equal((await f.request(`/admin/subscription-lines/${id}`, { method: "DELETE", token: f.ownerToken })).status, 409);
+  const unfree = await f.request(`/admin/subscription-lines/${id}/free`, { method: "POST", token: f.ownerToken, body: { free: false } });
+  assert.equal(unfree.body.line.role, "customer"); assert.equal(unfree.body.line.status, "spare");
+  await f.request(`/admin/subscription-lines/${id}/disable`, { method: "POST", token: f.ownerToken });
+  assert.equal((await f.request(`/admin/subscription-lines/${id}`, { method: "DELETE", token: f.ownerToken })).status, 200);
+});
+
+test("the owner overview and account search", async () => {
+  const f = on(fixture());
+  await signup(f, "searchme");
+  const summary = await f.request("/admin/subscription-summary", { token: f.ownerToken });
+  assert.equal(summary.status, 200); assert.equal(summary.body.settings.subscriptions, true); assert.equal(summary.body.settings.line_key, true);
+  assert.equal(summary.body.accounts.free, 1);
+  const found = await f.request("/admin/subscription-users?q=searc", { token: f.ownerToken });
+  assert.equal(found.body.users.length, 1); assert.equal(found.body.users[0].username, "searchme"); assert.equal(found.body.users[0].status, "free");
+  assert.equal((await f.request("/admin/subscription-users?q=%25", { token: f.ownerToken })).body.users.length, 0, "wildcards are literal");
+  const staff = await f.staff("seller2");
+  assert.equal((await f.request("/admin/subscription-summary", { token: staff.token })).status, 403);
 });

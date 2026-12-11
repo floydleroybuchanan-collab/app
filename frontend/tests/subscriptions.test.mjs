@@ -39,7 +39,7 @@ test("an ended plan or a cache older than the 48-hour grace keeps only free feat
 test("a plan without channels keeps the viewer signed in instead of signing them out", async () => {
   const auth = await text("src/auth/AuthContext.tsx");
   assert.match(auth, /if \(status === 403 && content\.data\.code === "plan_required"\) return "locked";/);
-  assert.match(auth, /if \(status === 503 && content\.data\.code === "line_pending"\) return "pending";/);
+  assert.match(auth, /if \(status === 503 && \(content\.data\.code === "line_pending" \|\| content\.data\.code === "free_unavailable"\)\) return "pending";/);
   // Only a real revoke signs out; every content check goes through contentOutcome.
   assert.equal((auth.match(/const outcome = contentOutcome\(content\);/g) || []).length, 4);
   assert.doesNotMatch(auth, /content\.response\?\.status === 401 \|\| content\.response\?\.status === 403/);

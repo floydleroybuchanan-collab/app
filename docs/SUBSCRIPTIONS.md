@@ -6,8 +6,11 @@ service and the app behave exactly like 2.7.1.
 ## What is built
 - **Plans** (`sub_plans`): Tier 0 *Breadcrumbs* (free) through Tier 5, plus a hidden
   *legacy* plan. Names, prices, length, devices, profiles and features are editable.
-- **Free tier**: own playlists, TV Guide and player; 1 device, 1 profile; no supplied
-  channels (so free users never use a reseller connection).
+- **Free tier**: own playlists, TV Guide and player; 1 device, 1 profile; Video OnDemand
+  locked. Free accounts get **only your free-tier line(s)**: a reseller line that you made
+  with just the channel packages you chose. They never receive the paid sources. With
+  several free lines, free accounts are spread evenly (each keeps the same line). With no
+  free line on, free accounts stay signed in and see "Free channels are unavailable".
 - **7-day trial**: once per account and once per device (`TRIAL_DAYS`, `TRIAL_PLAN`).
 - **Gift codes**: made by the owner, stored only as hashes, time stacks.
 - **Customer lines**: each paying customer can get their own reseller line (Xtream or
@@ -40,6 +43,16 @@ service and the app behave exactly like 2.7.1.
      `SIGNUP_PER_IP_DAY=3`, `SHARED_SOURCES=off`, `PAYMENT_METHODS=Card,Crypto`.
 4. Deploy the account Worker.
 
+## Admin panel: Plans & Lines (owner only)
+Your admin panel has a new **Plans & Lines** area:
+- **Overview** — which settings are on, counts of free / trial / paid / members, open tasks.
+- **Lines** — add a free-tier line or a customer line, edit (re-enter details), switch on/off,
+  move to or from the free tier, give to an account, delete (once off).
+- **To-do** — lines to make, extend or switch off in the reseller panel; "Add their line".
+- **Subscriptions** — everyone's plan; add time (cash, Cash App, …), end a plan, details.
+- **Plans** — names, prices, length, devices, profiles, what each includes.
+- **Gift codes** — make codes (shown once, with Copy all), see which were used, disable.
+
 ## Owner routes (owner login only)
 | Route | Use |
 |---|---|
@@ -52,9 +65,11 @@ service and the app behave exactly like 2.7.1.
 | `POST /admin/subscription-codes/:hash/disable` | Disable an unused code |
 | `POST/GET /admin/subscription-lines` | Add a line `{user_id?, kind, server_url, username, password}` or `{kind:"m3u", playlist_url, epg_url}` |
 | `POST /admin/subscription-lines/:id/assign` / `disable` | Give a spare line to someone / switch one off |
+| `POST /admin/subscription-lines` with `free_tier: true` | Add a free-tier line |
+| `POST /admin/subscription-lines/:id/free` `{free}`, `/enable`, `/update`, `DELETE …/:id` | Free tier on/off, switch on, replace details, delete |
+| `GET /admin/subscription-summary`, `GET /admin/subscription-users?q=` | Overview, find an account |
 | `GET /admin/subscription-tasks` and `POST …/:id/done` | Line work for the reseller panel |
 
 ## Still to do
 - Payment providers (card, crypto, others) and the phone checkout QR code.
-- Owner admin-panel screens for the routes above.
 - A reseller-API adapter once the reseller is chosen.

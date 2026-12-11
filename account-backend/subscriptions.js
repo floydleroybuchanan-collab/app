@@ -10,7 +10,9 @@
 // the switch on never takes anything away from a current customer.
 
 const DAY = 86400;
-export const FEATURES = ["supplied_channels", "vod", "multiview", "priority_support", "early_access"];
+// supplied_channels: the paid channels (own line or shared sources).
+// free_channels: the free-tier line(s) the owner set up, with only the channels they chose.
+export const FEATURES = ["supplied_channels", "free_channels", "vod", "multiview", "priority_support", "early_access"];
 
 const fail = (message, status = 400, code) => { throw Object.assign(new Error(message), { status, code }); };
 const now = () => Math.floor(Date.now() / 1000);
@@ -130,7 +132,7 @@ export async function applyTime(env, userId, planId, months, actor, reason) {
     [userId, plan.id, at, until]);
   await applyConnections(env, userId, plan, at);
   if (plan.features.includes("supplied_channels")) {
-    const line = await first(env, "SELECT id FROM sub_lines WHERE user_id=?1 AND status='active' LIMIT 1", [userId]);
+    const line = await first(env, "SELECT id FROM sub_lines WHERE user_id=?1 AND role='customer' AND status='active' LIMIT 1", [userId]);
     await lineTask(env, userId, line ? "extend" : "create", plan.id, until, reason);
   }
   await event(env, userId, actor, "time_added", { plan: plan.id, months: span, until, reason });
@@ -286,12 +288,22 @@ async function lineSource(env, line) {
  */
 export async function subscriptionSources(env, user) {
   const ent = await entitlements(env, user);
-  if (!ent.features.includes("supplied_channels")) fail("Supplied channels are part of the paid plans.", 403, "plan_required");
   const at = now();
-  const line = await first(env, "SELECT * FROM sub_lines WHERE user_id=?1 AND status='active' AND (expires_at IS NULL OR expires_at>?2) ORDER BY updated_at DESC LIMIT 1", [user.id, at]);
-  if (line) return [await lineSource(env, line)];
-  if (String(env.SHARED_SOURCES || "").trim().toLowerCase() === "off") fail("Your channels are being set up. Please try again soon.", 503, "line_pending");
-  return null;
+  if (ent.features.includes("supplied_channels")) {
+    const line = await first(env, "SELECT * FROM sub_lines WHERE user_id=?1 AND role='customer' AND status='active' AND (expires_at IS NULL OR expires_at>?2) ORDER BY updated_at DESC LIMIT 1", [user.id, at]);
+    if (line) return [await lineSource(env, line)];
+    if (String(env.SHARED_SOURCES || "").trim().toLowerCase() === "off") fail("Your channels are being set up. Please try again soon.", 503, "line_pending");
+    return null;
+  }
+  if (ent.features.includes("free_channels")) {
+    // Free accounts only ever receive a free-tier line, never the paid sources.
+    const free = await rows(env, "SELECT * FROM sub_lines WHERE role='free' AND status='active' AND (expires_at IS NULL OR expires_at>?1) ORDER BY created_at,id", [at]);
+    if (!free.length) fail("Free channels are unavailable right now.", 503, "free_unavailable");
+    // Each account keeps the same free line, and free accounts spread evenly across them.
+    const slot = parseInt((await sha256("free-line:" + user.id)).slice(0, 8), 16) % free.length;
+    return [await lineSource(env, free[slot])];
+  }
+  fail("Supplied channels are part of the paid plans.", 403, "plan_required");
 }
 
 /* ---------------- Open sign-up (free tier) ---------------- */
@@ -379,12 +391,16 @@ function lineInput(body) {
   }
   const expires = body.expires_at === null || body.expires_at === undefined ? null : Math.floor(Number(body.expires_at));
   if (expires !== null && !Number.isFinite(expires)) fail("expires_at must be a Unix time or null.");
-  return { kind, secret, epg_url: epg ? epg.toString() : null, connections, expires_at: expires,
+  // Something safe to show in the panel: a masked username, or the playlist's host.
+  const hint = kind === "xtream"
+    ? new URL(secret.server).host + " · " + secret.username.slice(0, 3) + "•••"
+    : new URL(secret.playlist_url).host;
+  return { kind, secret, hint: hint.slice(0, 120), epg_url: epg ? epg.toString() : null, connections, expires_at: expires,
     label: body.label ? String(body.label).slice(0, 80) : null, reseller_ref: body.reseller_ref ? String(body.reseller_ref).slice(0, 120) : null };
 }
 
-const publicLine = (line) => ({ id: line.id, user_id: line.user_id, kind: line.kind, epg_url: line.epg_url, connections: Number(line.connections),
-  status: line.status, reseller_ref: line.reseller_ref, label: line.label, expires_at: line.expires_at === null ? null : Number(line.expires_at),
+const publicLine = (line) => ({ id: line.id, user_id: line.user_id, role: line.role, hint: line.hint, kind: line.kind, epg_url: line.epg_url, connections: Number(line.connections),
+  username: line.username || null, status: line.status, reseller_ref: line.reseller_ref, label: line.label, expires_at: line.expires_at === null ? null : Number(line.expires_at),
   created_at: Number(line.created_at), updated_at: Number(line.updated_at) });
 
 /** /admin/subscription* routes. Owner only: these change what people pay for. */
@@ -394,6 +410,27 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
   const url = new URL(request.url), path = url.pathname, method = request.method, at = now();
   const done = async (action, userId, details) => { await audit(env, userId || null, auth.user.id, action, null); await event(env, userId || null, auth.user.id, action, details); };
 
+  if (path === "/admin/subscription-summary" && method === "GET") {
+    const counts = Object.fromEntries((await rows(env, "SELECT status,COUNT(*) AS count FROM sub_accounts GROUP BY status")).map((r) => [r.status, Number(r.count)]));
+    const lineCounts = await rows(env, "SELECT role,status,COUNT(*) AS count,SUM(connections) AS connections FROM sub_lines GROUP BY role,status");
+    const notSetUp = await first(env, `SELECT COUNT(*) AS count FROM users u WHERE u.role='user' AND NOT EXISTS(SELECT 1 FROM sub_accounts s WHERE s.user_id=u.id)`);
+    return json({ success: true, settings: {
+      subscriptions: subscriptionsEnabled(env), open_signup: String(env.OPEN_SIGNUP || "").trim().toLowerCase() === "on",
+      line_key: hasLineKey(env), trial_days: trialDays(env), trial_plan: trialPlanId(env),
+      shared_sources: String(env.SHARED_SOURCES || "").trim().toLowerCase() !== "off", payment_methods: paymentMethods(env),
+    }, accounts: { ...counts, not_checked_in: Number(notSetUp?.count || 0) },
+      lines: lineCounts.map((r) => ({ role: r.role, status: r.status, count: Number(r.count), connections: Number(r.connections || 0) })),
+      open_tasks: Number((await first(env, "SELECT COUNT(*) AS count FROM sub_line_tasks WHERE status='open'"))?.count || 0),
+      unused_codes: Number((await first(env, "SELECT COUNT(*) AS count FROM sub_codes WHERE status='unused'"))?.count || 0),
+      expiring7: Number((await first(env, "SELECT COUNT(*) AS count FROM sub_accounts WHERE status IN('trial','active') AND paid_until<=?1", [at + 7 * DAY]))?.count || 0) });
+  }
+  if (path === "/admin/subscription-users" && method === "GET") {
+    const q = String(url.searchParams.get("q") || "").trim().toLowerCase().slice(0, 60);
+    if (q.length < 2) return json({ success: true, users: [] });
+    const pattern = "%" + q.replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+    return json({ success: true, users: await rows(env, `SELECT u.id,u.username,u.email,s.status,s.plan_id,s.paid_until FROM users u LEFT JOIN sub_accounts s ON s.user_id=u.id
+      WHERE u.role='user' AND (lower(u.username) LIKE ?1 ESCAPE '\\' OR lower(u.email) LIKE ?1 ESCAPE '\\') ORDER BY u.username LIMIT 20`, [pattern]) });
+  }
   if (path === "/admin/subscription-plans" && method === "GET")
     return json({ success: true, enabled: subscriptionsEnabled(env), features: FEATURES, plans: (await rows(env, "SELECT * FROM sub_plans ORDER BY tier")).map(parsePlan) });
   let match = path.match(/^\/admin\/subscription-plans\/([a-z0-9_-]{1,32})$/);
@@ -476,36 +513,61 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
 
   if (path === "/admin/subscription-lines" && method === "GET") {
     const userId = url.searchParams.get("user_id");
-    const list = userId ? await rows(env, "SELECT * FROM sub_lines WHERE user_id=?1 ORDER BY created_at DESC", [userId])
-      : await rows(env, "SELECT * FROM sub_lines ORDER BY created_at DESC LIMIT 500");
+    const list = userId ? await rows(env, "SELECT l.*,u.username FROM sub_lines l LEFT JOIN users u ON u.id=l.user_id WHERE l.user_id=?1 ORDER BY l.created_at DESC", [userId])
+      : await rows(env, "SELECT l.*,u.username FROM sub_lines l LEFT JOIN users u ON u.id=l.user_id ORDER BY l.role='free' DESC,l.created_at DESC LIMIT 500");
     return json({ success: true, lines: list.map(publicLine) });
   }
   if (path === "/admin/subscription-lines" && method === "POST") {
     if (!hasLineKey(env)) fail("Customer lines need the LINE_SECRET_KEY setting (32 random bytes, base64) on the account server.", 412, "no_line_key");
     const body = await safeJson(request);
     const input = lineInput(body);
-    const userId = body.user_id ? String(body.user_id) : null;
+    const freeTier = body.free_tier === true;
+    const userId = body.user_id && !freeTier ? String(body.user_id) : null;
     if (userId && !await first(env, "SELECT id FROM users WHERE id=?1 AND role='user'", [userId])) fail("Account not found.", 404);
     const id = crypto.randomUUID();
-    await run(env, `INSERT INTO sub_lines(id,user_id,kind,secret,epg_url,connections,status,reseller_ref,label,expires_at,created_at,updated_at)
-      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11)`, [id, userId, input.kind, await sealSecret(env, input.secret), input.epg_url, input.connections,
-      userId ? "active" : "spare", input.reseller_ref, input.label, input.expires_at, at]);
+    await run(env, `INSERT INTO sub_lines(id,user_id,role,kind,hint,secret,epg_url,connections,status,reseller_ref,label,expires_at,created_at,updated_at)
+      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13)`, [id, userId, freeTier ? "free" : "customer", input.kind, input.hint, await sealSecret(env, input.secret),
+      input.epg_url, input.connections, userId || freeTier ? "active" : "spare", input.reseller_ref, input.label, input.expires_at, at]);
     if (userId) await run(env, "UPDATE sub_line_tasks SET status='done',done_at=?2 WHERE user_id=?1 AND action='create' AND status='open'", [userId, at]);
     await done("subscription_line_added", userId, { line: id });
     return json({ success: true, line: publicLine(await first(env, "SELECT * FROM sub_lines WHERE id=?1", [id])) }, 201);
   }
-  match = path.match(/^\/admin\/subscription-lines\/([^/]+)\/(assign|disable)$/);
+  match = path.match(/^\/admin\/subscription-lines\/([^/]+)$/);
+  if (match && method === "DELETE") {
+    const line = await first(env, "SELECT * FROM sub_lines WHERE id=?1", [match[1]]);
+    if (!line) fail("Line not found.", 404);
+    if (line.status === "active") fail("Switch the line off before deleting it.", 409);
+    await run(env, "DELETE FROM sub_lines WHERE id=?1", [line.id]);
+    await done("subscription_line_deleted", line.user_id, { line: line.id });
+    return json({ success: true });
+  }
+  match = path.match(/^\/admin\/subscription-lines\/([^/]+)\/(assign|disable|enable|free|update)$/);
   if (match && method === "POST") {
     const line = await first(env, "SELECT * FROM sub_lines WHERE id=?1", [match[1]]);
     if (!line) fail("Line not found.", 404);
-    if (match[2] === "disable") {
+    const action = match[2];
+    if (action === "disable") {
       await run(env, "UPDATE sub_lines SET status='disabled',updated_at=?2 WHERE id=?1", [line.id, at]);
       await done("subscription_line_disabled", line.user_id, { line: line.id });
+    } else if (action === "enable") {
+      await run(env, "UPDATE sub_lines SET status=?2,updated_at=?3 WHERE id=?1", [line.id, line.user_id || line.role === "free" ? "active" : "spare", at]);
+      await done("subscription_line_enabled", line.user_id, { line: line.id });
+    } else if (action === "free") {
+      const body = await safeJson(request);
+      if (body.free === true) await run(env, "UPDATE sub_lines SET role='free',user_id=NULL,status='active',updated_at=?2 WHERE id=?1", [line.id, at]);
+      else await run(env, "UPDATE sub_lines SET role='customer',status='spare',updated_at=?2 WHERE id=?1 AND role='free'", [line.id, at]);
+      await done(body.free === true ? "subscription_line_made_free" : "subscription_line_free_removed", null, { line: line.id });
+    } else if (action === "update") {
+      if (!hasLineKey(env)) fail("Customer lines need the LINE_SECRET_KEY setting (32 random bytes, base64) on the account server.", 412, "no_line_key");
+      const input = lineInput(await safeJson(request));
+      await run(env, `UPDATE sub_lines SET kind=?2,hint=?3,secret=?4,epg_url=?5,connections=?6,reseller_ref=?7,label=?8,expires_at=?9,updated_at=?10 WHERE id=?1`,
+        [line.id, input.kind, input.hint, await sealSecret(env, input.secret), input.epg_url, input.connections, input.reseller_ref, input.label, input.expires_at, at]);
+      await done("subscription_line_updated", line.user_id, { line: line.id });
     } else {
       const body = await safeJson(request);
       const userId = String(body.user_id || "");
       if (!await first(env, "SELECT id FROM users WHERE id=?1 AND role='user'", [userId])) fail("Account not found.", 404);
-      await run(env, "UPDATE sub_lines SET user_id=?2,status='active',updated_at=?3 WHERE id=?1", [line.id, userId, at]);
+      await run(env, "UPDATE sub_lines SET user_id=?2,role='customer',status='active',updated_at=?3 WHERE id=?1", [line.id, userId, at]);
       await run(env, "UPDATE sub_line_tasks SET status='done',done_at=?2 WHERE user_id=?1 AND action='create' AND status='open'", [userId, at]);
       await done("subscription_line_assigned", userId, { line: line.id });
     }

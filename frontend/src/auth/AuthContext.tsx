@@ -28,7 +28,12 @@ import { reloadPlaylistCatalog } from "@/src/source.native";
 export const ACCOUNT_SESSION_TOKEN_KEY = "charm_account_session_token_v1";
 const SESSION_RECHECK_MS = 5 * 60_000;
 const ENTITLEMENTS_CACHE_KEY = "charm_entitlements_v1";
-const LINE_PENDING_NOTICE = "Your channels are being set up. They will appear soon.";
+/** The message for a "pending" answer: a customer line being set up, or free channels switched off. */
+function pendingNotice(content: AccountApiResult): string {
+  return content.data.code === "free_unavailable"
+    ? "Free channels are unavailable right now. Your own playlists still work, or start a free trial in Settings → Account."
+    : "Your channels are being set up. They will appear soon.";
+}
 
 type ContentOutcome = "ok" | "locked" | "pending" | "revoked" | "unavailable";
 
@@ -40,7 +45,7 @@ type ContentOutcome = "ok" | "locked" | "pending" | "revoked" | "unavailable";
 function contentOutcome(content: AccountApiResult): ContentOutcome {
   const status = content.response?.status;
   if (status === 403 && content.data.code === "plan_required") return "locked";
-  if (status === 503 && content.data.code === "line_pending") return "pending";
+  if (status === 503 && (content.data.code === "line_pending" || content.data.code === "free_unavailable")) return "pending";
   if (status === 401 || status === 403) return "revoked";
   if (!content.response?.ok || !content.data.success || !content.data.content || !configureManagedContentAccess(content.data.content)) return "unavailable";
   return "ok";
@@ -162,7 +167,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       if (outcome === "locked" || outcome === "pending") {
         clearManagedContentAccess();
-        if (outcome === "pending") sourceNotice = LINE_PENDING_NOTICE;
+        if (outcome === "pending") sourceNotice = pendingNotice(content);
       } else if (outcome === "unavailable") {
         sourceNotice = "Supplied sources are temporarily unavailable. Your personal playlists remain available in Settings → Playlists.";
       }
@@ -232,7 +237,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     if (outcome !== "ok") {
       clearManagedContentAccess();
-      if (outcome === "pending") setNotice(LINE_PENDING_NOTICE);
+      if (outcome === "pending") setNotice(pendingNotice(content));
       else if (outcome === "unavailable") setNotice("Supplied sources are temporarily unavailable. You can use your personal playlists.");
     }
     const saved = await storage.secureSet(ACCOUNT_SESSION_TOKEN_KEY, result.data.token);
@@ -266,7 +271,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     if (outcome !== "ok") {
       clearManagedContentAccess();
-      if (outcome === "pending") setNotice(LINE_PENDING_NOTICE);
+      if (outcome === "pending") setNotice(pendingNotice(content));
       else if (outcome === "unavailable") setNotice("Supplied sources are temporarily unavailable. You can use your personal playlists.");
     }
     const saved = await storage.secureSet(ACCOUNT_SESSION_TOKEN_KEY, result.data.token);
@@ -301,7 +306,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (tokenRef.current !== token) return;
     const outcome = contentOutcome(content);
     if (outcome === "locked" || outcome === "pending") clearManagedContentAccess();
-    setNotice(outcome === "pending" ? LINE_PENDING_NOTICE : null);
+    setNotice(outcome === "pending" ? pendingNotice(content) : null);
     try { await reloadPlaylistCatalog(); } catch { /* the regular refresh picks the channels up */ }
   }, []);
 

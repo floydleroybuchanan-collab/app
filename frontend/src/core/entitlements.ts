@@ -8,8 +8,8 @@ import { useSyncExternalStore } from "react";
  * `enabled` is false and everything stays unlocked, exactly as in 2.7.1.
  */
 
-export type PlanFeature = "supplied_channels" | "vod" | "multiview" | "priority_support" | "early_access";
-export const PLAN_FEATURES: readonly PlanFeature[] = ["supplied_channels", "vod", "multiview", "priority_support", "early_access"];
+export type PlanFeature = "supplied_channels" | "free_channels" | "vod" | "multiview" | "priority_support" | "early_access";
+export const PLAN_FEATURES: readonly PlanFeature[] = ["supplied_channels", "free_channels", "vod", "multiview", "priority_support", "early_access"];
 
 export type PlanSummary = {
   id: string;

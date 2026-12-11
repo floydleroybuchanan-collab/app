@@ -60,6 +60,7 @@ async function openApp() {
   $("identity").textContent=admin.username+(admin.is_owner?" · Owner":" · Administrator");
   $("adminsTab").hidden=!admin.is_owner;
   $("appSettingsTab").hidden=!admin.is_owner;
+  $("plansTab").hidden=!admin.is_owner;
   document.querySelectorAll("[data-permission]").forEach(n=>n.hidden=!permitted(n.dataset.permission));
   creators=(await api("/admin/creators")).creators;
   $("login").hidden=true;$("app").hidden=false;await navigate("dashboard");
@@ -73,6 +74,7 @@ async function navigate(next) {
 async function loadView() {
   const ticket=++generation;
   if(view==='app-settings'){await loadAppSettings();return;}
+  if(view==='plans'){await loadPlans();return;}
   if(view==="bot"){await loadBot();return;}
   if(view==="create"){createInvitation();return;}
   if(view==="dashboard"){

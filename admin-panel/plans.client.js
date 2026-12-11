@@ -1,0 +1,293 @@
+"use strict";
+// Plans & Lines (owner only): free tier, trial, paid plans, reseller lines,
+// the line to-do list and gift codes. Uses the shared helpers in panel.js.
+let plansTab = "overview", subStatus = "all", plansCache = null;
+const FEATURE_LABELS = {
+  supplied_channels: "All Live TV channels (paid)",
+  free_channels: "Free-tier channels (your free line)",
+  vod: "Video OnDemand",
+  multiview: "Multiview",
+  priority_support: "Priority support",
+  early_access: "Early access",
+};
+const STATUS_TEXT = { free: "Free", trial: "Trial", active: "Paid", legacy: "Member (from before plans)" };
+const money = (cents, currency = "USD") => { try { return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(cents / 100); } catch { return (cents / 100).toFixed(2) + " " + currency; } };
+function table(section, headers, rowsData, render) {
+  const wrap = el("div", undefined, "table-wrap"), t = el("table"), head = el("thead"), tr = el("tr");
+  headers.forEach((h) => tr.append(el("th", h))); head.append(tr); t.append(head);
+  const body = el("tbody"); t.append(body); wrap.append(t); section.append(wrap);
+  for (const row of rowsData) {
+    const r = el("tr");
+    render(row).forEach((value) => { const td = el("td"); td.append(value instanceof Node ? value : document.createTextNode(String(value ?? "—"))); r.append(td); });
+    body.append(r);
+  }
+  if (!rowsData.length) section.append(el("div", "Nothing here yet.", "empty"));
+}
+async function plansList() {
+  if (!plansCache) plansCache = (await api("/admin/subscription-plans")).plans;
+  return plansCache;
+}
+function planOptions(plans, includeFree = false) {
+  return plans.filter((p) => p.active && (includeFree || p.id !== "free") && p.id !== "legacy").map((p) => [p.id, `${p.name} · ${p.months ? p.months + " months" : "no end"} · ${money(p.price_cents, p.currency)}`]);
+}
+
+async function loadPlans() {
+  const ticket = generation;
+  const section = heading("Plans & Lines", "Free tier, 7-day trial, paid plans, reseller lines and gift codes. Owner only.");
+  const tabs = el("div", undefined, "bot-tabs");
+  for (const [id, label] of [["overview", "Overview"], ["lines", "Lines"], ["tasks", "To-do"], ["subscriptions", "Subscriptions"], ["plans", "Plans"], ["codes", "Gift codes"]]) {
+    const b = button(label, async () => { plansTab = id; await loadPlans(); });
+    b.setAttribute("aria-current", plansTab === id ? "page" : "false");
+    if (plansTab === id) b.classList.add("primary");
+    tabs.append(b);
+  }
+  section.append(tabs);
+  const body = el("div"); section.append(body);
+  const views = { overview: plansOverview, lines: plansLines, tasks: plansTasks, subscriptions: plansSubscriptions, plans: plansEdit, codes: plansCodes };
+  await views[plansTab](body, ticket);
+}
+
+async function plansOverview(body, ticket) {
+  const data = await api("/admin/subscription-summary"); if (ticket !== generation) return;
+  const s = data.settings;
+  const box = el("div", undefined, "callout");
+  box.append(el("p", s.subscriptions
+    ? "Paid plans are ON. Free accounts get only your free-tier line; trials and paid plans unlock everything their plan includes."
+    : "Paid plans are OFF. Everyone keeps full access exactly as before. You can still set up plans, lines and codes here before switching on."));
+  for (const [label, ok, text] of [
+    ["Paid plans", s.subscriptions, s.subscriptions ? "On" : "Off (SUBSCRIPTIONS setting)"],
+    ["Free sign-up without invitation", s.open_signup, s.open_signup ? "On" : "Off (OPEN_SIGNUP setting)"],
+    ["Line encryption key", s.line_key, s.line_key ? "Set" : "Missing: lines cannot be saved (LINE_SECRET_KEY setting)"],
+    ["Free trial", true, `${s.trial_days} days on ${s.trial_plan}`],
+    ["Shared supplied sources for paid accounts without their own line", s.shared_sources, s.shared_sources ? "Used" : "Off (SHARED_SOURCES=off)"],
+    ["Payment methods shown in the app", s.payment_methods.length > 0, s.payment_methods.join(", ") || "None yet (gift codes and manual grants only)"],
+  ]) { const p = el("p"); p.append(badge(ok ? "active" : "disabled"), document.createTextNode(` ${label}: ${text}`)); box.append(p); }
+  body.append(box);
+  const stats = el("div", undefined, "stats");
+  const tiles = [["free", "Free accounts"], ["trial", "On a trial"], ["active", "Paid"], ["legacy", "Members from before plans"], ["not_checked_in", "Not signed in since switch-on"]];
+  for (const [key, label] of tiles) { const tile = el("div", undefined, "card stat"); tile.append(el("strong", String(data.accounts[key] || 0)), el("span", label)); stats.append(tile); }
+  for (const [value, label] of [[data.expiring7, "Trials and plans ending within 7 days"], [data.open_tasks, "Open line tasks (To-do)"], [data.unused_codes, "Unused gift codes"]]) {
+    const tile = el("div", undefined, "card stat"); tile.append(el("strong", String(value)), el("span", label)); stats.append(tile);
+  }
+  body.append(stats, el("h2", "Lines"));
+  table(body, ["Kind", "Status", "Lines", "Connections"], data.lines, (r) => [r.role === "free" ? "Free tier" : "Customer", badge(r.status), r.count, r.connections]);
+  body.append(button("Refresh", () => loadPlans()));
+}
+
+function lineForm(parent, existing = {}) {
+  const grid = el("div", undefined, "form-grid"); parent.append(grid);
+  const kind = select(grid, "Type", "kind", [["xtream", "Xtream Codes (server + username + password)"], ["m3u", "M3U link + guide (EPG) link"]], existing.kind || "xtream");
+  const server = field(grid, "Server address (Xtream)", "server_url", "", "url", { placeholder: "http://provider.example:8080" });
+  const user = field(grid, "Username (Xtream)", "username", "", "text", { autocomplete: "off" });
+  const pass = field(grid, "Password (Xtream)", "password", "", "password", { autocomplete: "new-password" });
+  const playlist = field(grid, "M3U playlist link", "playlist_url", "", "url");
+  const epg = field(grid, "Guide (EPG) link — optional for Xtream", "epg_url", existing.epg_url || "", "url");
+  const connections = field(grid, "Connections", "connections", existing.connections || 1, "number", { min: 1, max: 10 });
+  const label = field(grid, "Name (for you)", "label", existing.label || "", "text", { maxLength: 80 });
+  const ref = field(grid, "Reseller reference (optional)", "reseller_ref", existing.reseller_ref || "", "text", { maxLength: 120 });
+  const expires = field(grid, "Line ends on (optional)", "expires", existing.expires_at ? new Date(existing.expires_at * 1000).toISOString().slice(0, 10) : "", "date");
+  const sync = () => {
+    const x = kind.value === "xtream";
+    for (const input of [server, user, pass]) input.parentElement.hidden = !x;
+    playlist.parentElement.hidden = x;
+  };
+  kind.addEventListener("change", sync); sync();
+  parent.append(el("p", "Logins are encrypted on the server and never shown again here. Editing a line means typing its details again.", "help"));
+  return () => ({
+    kind: kind.value, server_url: server.value, username: user.value, password: pass.value, playlist_url: playlist.value,
+    epg_url: epg.value || undefined, connections: Number(connections.value), label: label.value, reseller_ref: ref.value,
+    expires_at: expires.value ? Math.floor(new Date(expires.value + "T23:59:59").getTime() / 1000) : null,
+  });
+}
+
+function addLineDialog(preset = {}) {
+  const body = openDialog(preset.free ? "Add a free-tier line" : "Add a line",
+    preset.username ? `For ${preset.username}.` : "Paste the line details from your reseller panel.");
+  const f = form(body, async () => {
+    const payload = values();
+    if (freeBox && freeBox.checked) payload.free_tier = true;
+    if (preset.user_id) payload.user_id = preset.user_id;
+    await api("/admin/subscription-lines", "POST", payload);
+    await saved(payload.free_tier ? "Free-tier line saved. Free accounts get it at their next check-in." : "Line saved.");
+  });
+  const values = lineForm(f);
+  const freeBox = preset.user_id ? null : check(f, "Use for the free tier (free accounts get only this line's channels)", "free_tier", !!preset.free);
+  submit(f, "Save line");
+}
+
+async function plansLines(body, ticket) {
+  const data = await api("/admin/subscription-lines"); if (ticket !== generation) return;
+  const bar = el("div", undefined, "toolbar");
+  bar.append(button("Add free-tier line", () => addLineDialog({ free: true }), "primary"), button("Add line", () => addLineDialog()), button("Refresh", () => loadPlans()));
+  body.append(bar, el("p", "Free-tier lines: make a line in your reseller panel with only the channel packages you want free users to see, then add it here with “Use for the free tier”. Several free lines share free accounts evenly.", "help"));
+  table(body, ["Line", "Kind", "Status", "Account", "Connections", "Ends", ""], data.lines, (line) => {
+    const actions = el("div", undefined, "actions");
+    actions.append(button("Edit", () => editLineDialog(line)));
+    actions.append(line.status === "active" ? button("Switch off", async () => { await api(`/admin/subscription-lines/${line.id}/disable`, "POST"); message("Line switched off."); await loadPlans(); })
+      : button("Switch on", async () => { await api(`/admin/subscription-lines/${line.id}/enable`, "POST"); message("Line switched on."); await loadPlans(); }));
+    actions.append(line.role === "free"
+      ? button("Remove from free tier", async () => { await api(`/admin/subscription-lines/${line.id}/free`, "POST", { free: false }); message("No longer a free-tier line."); await loadPlans(); })
+      : button("Use for free tier", async () => { if (!confirm("Use this line for the free tier? It will be taken away from any account it belongs to.")) return; await api(`/admin/subscription-lines/${line.id}/free`, "POST", { free: true }); message("Now a free-tier line."); await loadPlans(); }));
+    if (line.role !== "free") actions.append(button("Give to account", () => assignLineDialog(line)));
+    if (line.status !== "active") actions.append(button("Delete", async () => { if (!confirm("Delete this line for good?")) return; await api(`/admin/subscription-lines/${line.id}`, "DELETE"); message("Line deleted."); await loadPlans(); }, "danger"));
+    return [cell(line.label || "(no name)", line.hint || ""), line.role === "free" ? "Free tier" : line.kind === "xtream" ? "Customer · Xtream" : "Customer · M3U",
+      badge(line.status), line.role === "free" ? "All free accounts" : line.username || "—", line.connections, line.expires_at ? date(line.expires_at) : "—", actions];
+  });
+}
+
+function editLineDialog(line) {
+  const body = openDialog("Edit line", (line.label || "This line") + (line.hint ? " · " + line.hint : ""));
+  const f = form(body, async () => { await api(`/admin/subscription-lines/${line.id}/update`, "POST", values()); await saved("Line updated."); });
+  const values = lineForm(f, line);
+  submit(f, "Save changes");
+}
+
+async function accountPicker(body, onPick) {
+  const input = field(body, "Find an account (username or email)", "q", "", "search");
+  const results = el("div"); body.append(results);
+  let debounce;
+  input.addEventListener("input", () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(() => run(async () => {
+      const data = await api("/admin/subscription-users?q=" + encodeURIComponent(input.value));
+      results.replaceChildren();
+      for (const u of data.users) {
+        const row = el("div", undefined, "actions");
+        row.append(el("span", `${u.username} · ${u.email} · ${STATUS_TEXT[u.status] || "not signed in since switch-on"}`), button("Choose", () => onPick(u)));
+        results.append(row);
+      }
+      if (!data.users.length && input.value.trim().length >= 2) results.append(el("p", "No account found.", "muted"));
+    }), 300);
+  });
+  input.focus();
+}
+
+function assignLineDialog(line) {
+  const body = openDialog("Give this line to an account", (line.label || "Line") + (line.hint ? " · " + line.hint : ""));
+  accountPicker(body, async (u) => { await api(`/admin/subscription-lines/${line.id}/assign`, "POST", { user_id: u.id }); await saved(`Line given to ${u.username}.`); });
+}
+
+async function plansTasks(body, ticket) {
+  const data = await api("/admin/subscription-tasks?status=open"); if (ticket !== generation) return;
+  body.append(el("p", "Work for your reseller panel. When someone starts a trial or pays, a task appears here. Make or extend their line in the reseller panel, then add it here (or mark the task done).", "help"));
+  const what = { create: "Make a new line", extend: "Extend their line", disable: "Switch their line off" };
+  table(body, ["When", "Account", "Task", "Plan", "Until", "Note", ""], data.tasks, (t) => {
+    const actions = el("div", undefined, "actions");
+    if (t.action === "create" && t.user_id) actions.append(button("Add their line", () => addLineDialog({ user_id: t.user_id, username: t.username }), "primary"));
+    actions.append(button("Done", async () => { await api(`/admin/subscription-tasks/${t.id}/done`, "POST"); message("Task done."); await loadPlans(); }),
+      button("Cancel", async () => { await api(`/admin/subscription-tasks/${t.id}/cancel`, "POST"); message("Task canceled."); await loadPlans(); }));
+    return [date(t.created_at), t.username || "(deleted account)", what[t.action] || t.action, t.plan_id || "—", t.until_at ? date(t.until_at) : "—", t.note || "", actions];
+  });
+}
+
+function addTimeDialog(u, plans) {
+  const body = openDialog("Add time", `${u.username} · now: ${STATUS_TEXT[u.status] || "not signed in since switch-on"}`);
+  const f = form(body, async () => {
+    const payload = { plan_id: plan.value, months: Number(months.value), note: note.value };
+    if (Number(paid.value) > 0) Object.assign(payload, { amount_cents: Math.round(Number(paid.value) * 100), provider: method.value, currency: "USD" });
+    await api(`/admin/subscriptions/${u.id}/grant`, "POST", payload);
+    await saved(`Time added for ${u.username}.`);
+  });
+  const plan = select(f, "Plan", "plan_id", planOptions(plans));
+  const months = field(f, "Months", "months", plans.find((p) => p.id === plan.value)?.months || 1, "number", { min: 1, max: 60 });
+  plan.addEventListener("change", () => { months.value = plans.find((p) => p.id === plan.value)?.months || 1; });
+  const paid = field(f, "Amount they paid (optional, for your records)", "paid", "", "number", { min: 0, step: "0.01" });
+  const method = select(f, "Paid with", "provider", [["cash", "Cash"], ["cashapp", "Cash App"], ["zelle", "Zelle"], ["paypal", "PayPal"], ["crypto", "Crypto"], ["card", "Card"], ["other", "Other"]]);
+  const note = field(f, "Note (optional)", "note", "", "text", { maxLength: 200 });
+  f.append(el("p", "Time is added on top of any paid time left. A line task is created when the plan includes channels.", "help"));
+  submit(f, "Add time");
+}
+
+async function plansSubscriptions(body, ticket) {
+  const [data, plans] = await Promise.all([api("/admin/subscriptions?status=" + subStatus), plansList()]); if (ticket !== generation) return;
+  const bar = el("div", undefined, "toolbar");
+  const status = select(bar, "Show", "status", [["all", "Everyone"], ["free", "Free"], ["trial", "On a trial"], ["active", "Paid"], ["legacy", "Members from before plans"], ["expiring7", "Ending within 7 days"]], subStatus);
+  status.addEventListener("change", () => { subStatus = status.value; run(() => loadPlans()); });
+  bar.append(button("Add time to an account", () => { const b = openDialog("Add time", "Find the account first."); accountPicker(b, (u) => addTimeDialog(u, plans)); }, "primary"), button("Refresh", () => loadPlans()));
+  body.append(bar);
+  table(body, ["Account", "Plan", "Status", "Ends", "Devices", "Own line", ""], data.subscriptions, (s) => {
+    const actions = el("div", undefined, "actions");
+    actions.append(button("Add time", () => addTimeDialog(s, plans)), button("Details", () => subscriptionDetails(s)));
+    if (["trial", "active"].includes(s.status)) actions.append(button("End plan", async () => {
+      if (!confirm(`End ${s.username}'s plan now? They go back to the free plan.`)) return;
+      await api(`/admin/subscriptions/${s.id}/end`, "POST"); message("Plan ended."); await loadPlans();
+    }, "danger"));
+    return [cell(s.username, s.email), s.plan_name, badge(s.status), s.paid_until ? cell(remaining(s.paid_until), date(s.paid_until)) : "No end", s.max_sessions, s.active_lines ? "Yes" : "No", actions];
+  });
+}
+
+async function subscriptionDetails(s) {
+  const data = await api(`/admin/subscriptions/${s.id}`);
+  const body = openDialog(s.username, `${STATUS_TEXT[data.account.status] || data.account.status} · ${data.entitlements.plan?.name || ""}`);
+  body.append(el("h3", "Lines"));
+  if (!data.lines.length) body.append(el("p", "No own line.", "muted"));
+  for (const l of data.lines) body.append(el("p", `${l.label || "Line"} · ${l.hint || ""} · ${l.status}`));
+  body.append(el("h3", "Payments"));
+  if (!data.payments.length) body.append(el("p", "None recorded.", "muted"));
+  for (const p of data.payments) body.append(el("p", `${date(p.created_at)} · ${p.provider} · ${money(p.amount_cents, p.currency)} · ${p.status}`));
+  body.append(el("h3", "History"));
+  for (const e of data.events) body.append(el("p", `${date(e.created_at)} · ${e.action.replaceAll("_", " ")}`));
+}
+
+async function plansEdit(body, ticket) {
+  plansCache = null;
+  const plans = await plansList(); if (ticket !== generation) return;
+  body.append(el("p", "Changes reach the app's Plans & Upgrade page at its next check. Prices are what customers see; payments are not taken yet.", "help"));
+  table(body, ["Tier", "Name", "Length", "Price", "Devices", "Profiles", "Includes", "Shown", ""], plans, (p) => [
+    p.tier, p.name, p.months ? p.months + " months" : "No end", money(p.price_cents, p.currency), p.connections, p.profiles,
+    p.features.map((f) => FEATURE_LABELS[f] || f).join(", ") || "—", p.public && p.active ? "Yes" : "No", button("Edit", () => editPlanDialog(p)),
+  ]);
+}
+
+function editPlanDialog(p) {
+  const body = openDialog("Edit plan", p.id === "free" ? "The free tier: no price or length." : p.id === "legacy" ? "Members from before plans (not shown in the app)." : "Tier " + p.tier);
+  const f = form(body, async () => {
+    const features = Object.entries(boxes).filter(([, b]) => b.checked).map(([k]) => k);
+    await api(`/admin/subscription-plans/${p.id}`, "PUT", {
+      name: name.value, months: Number(months.value), price_cents: Math.round(Number(price.value) * 100), currency: currency.value.toUpperCase(),
+      connections: Number(devices.value), profiles: Number(profiles.value), features, public: shown.checked, active: active.checked,
+    });
+    plansCache = null;
+    await saved("Plan saved.");
+  });
+  const grid = el("div", undefined, "form-grid"); f.append(grid);
+  const name = field(grid, "Name", "name", p.name, "text", { maxLength: 40 });
+  const months = field(grid, "Length in months (0 = no end)", "months", p.months, "number", { min: 0, max: 60 });
+  const price = field(grid, "Price", "price", (p.price_cents / 100).toFixed(2), "number", { min: 0, step: "0.01" });
+  const currency = field(grid, "Currency", "currency", p.currency, "text", { maxLength: 3 });
+  const devices = field(grid, "Devices at once", "connections", p.connections, "number", { min: 1, max: 10 });
+  const profiles = field(grid, "Profiles", "profiles", p.profiles, "number", { min: 1, max: 5 });
+  if (p.id === "free") { months.disabled = true; price.disabled = true; }
+  f.append(el("h3", "Includes"));
+  const boxes = {};
+  for (const [key, label] of Object.entries(FEATURE_LABELS)) boxes[key] = check(f, label, key, p.features.includes(key));
+  f.append(el("p", "Video OnDemand stays locked on any plan without it (the free tier normally has only “Free-tier channels”).", "help"));
+  const shown = check(f, "Show on the app's Plans & Upgrade page", "public", p.public);
+  const active = check(f, "Available", "active", p.active);
+  submit(f, "Save plan");
+}
+
+async function plansCodes(body, ticket) {
+  const [data, plans] = await Promise.all([api("/admin/subscription-codes"), plansList()]); if (ticket !== generation) return;
+  const card = el("div", undefined, "card");
+  card.append(el("h2", "Make gift codes"), el("p", "Sell or give these codes. Customers enter them in the app (Settings → Account → Plans & Upgrade). Each code works once, and time stacks.", "help"));
+  const f = form(card, async () => {
+    const result = await api("/admin/subscription-codes", "POST", { plan_id: plan.value, months: Number(months.value), count: Number(count.value), note: note.value });
+    const out = openDialog(`${result.codes.length} gift code${result.codes.length === 1 ? "" : "s"}`, `${plans.find((p) => p.id === result.plan_id)?.name} · ${result.months} months. Copy them now: they are shown only once.`);
+    const text = result.codes.join("\n");
+    out.append(el("pre", text, "code"), button("Copy all", async () => { try { await navigator.clipboard.writeText(text); message("Codes copied."); } catch { message("Select the codes and copy them manually."); } }, "primary"));
+    $("dialog").addEventListener("close", () => run(() => loadPlans()), { once: true });
+  });
+  const grid = el("div", undefined, "form-grid"); f.append(grid);
+  const plan = select(grid, "Plan", "plan_id", planOptions(plans));
+  const months = field(grid, "Months", "months", plans.find((p) => p.id === plan.value)?.months || 1, "number", { min: 1, max: 60 });
+  plan.addEventListener("change", () => { months.value = plans.find((p) => p.id === plan.value)?.months || 1; });
+  const count = field(grid, "How many codes", "count", 1, "number", { min: 1, max: 100 });
+  const note = field(grid, "Note (for you, e.g. who they're for)", "note", "", "text", { maxLength: 200 });
+  submit(f, "Make codes");
+  body.append(card, el("h2", "Codes"));
+  table(body, ["Code ends in", "Plan", "Months", "Status", "Note", "Made", "Used", ""], data.codes, (c) => [
+    "••••-" + c.hint, c.plan_id, c.months, badge(c.status), c.note || "", date(c.created_at), c.used_at ? date(c.used_at) : "—",
+    c.status === "unused" ? button("Disable", async () => { await api(`/admin/subscription-codes/${c.code_hash}/disable`, "POST"); message("Code disabled."); await loadPlans(); }, "danger") : "",
+  ]);
+}
