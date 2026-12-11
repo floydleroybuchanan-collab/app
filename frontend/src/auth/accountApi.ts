@@ -34,7 +34,7 @@ export type ReferralInvitation = {
 export type ReferralSummary = {
   /** "plan" while paid plans are on: invites come from 12-month and 2-year plans. */
   mode?: "plan";
-  reward_days?: number | null;
+  reward_months?: number | null;
   friend_plan?: string | null;
   generation_disabled_reason?: string;
   limit: number;

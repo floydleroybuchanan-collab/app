@@ -56,7 +56,7 @@ function parsePlan(row) {
     id: row.id, name: row.name, tier: Number(row.tier), months: Number(row.months),
     price_cents: Number(row.price_cents), currency: row.currency, connections: Number(row.connections),
     profiles: Number(row.profiles), features, public: Number(row.public) === 1, active: Number(row.active) === 1,
-    referral_invites: Number(row.referral_invites || 0), referral_days: Number(row.referral_days || 0),
+    referral_invites: Number(row.referral_invites || 0), referral_months: Number(row.referral_months || 0),
   };
 }
 export async function getPlan(env, id) { return parsePlan(await first(env, "SELECT * FROM sub_plans WHERE id=?1", [id])); }
@@ -474,23 +474,23 @@ export async function openSignup(request, env, helpers) {
 
 /* ---------------- Owner tools ---------------- */
 
-const PLAN_FIELDS = ["name", "months", "price_cents", "currency", "connections", "profiles", "features", "public", "active", "referral_invites", "referral_days"];
+const PLAN_FIELDS = ["name", "months", "price_cents", "currency", "connections", "profiles", "features", "public", "active", "referral_invites", "referral_months"];
 
 function checkPlanEdit(body, existing) {
   for (const key of Object.keys(body)) if (!PLAN_FIELDS.includes(key)) fail(`Unsupported field: ${key}`);
   const next = { ...existing, ...body };
   const name = String(next.name || "").trim();
   if (!name || name.length > 40) fail("Plan names need 1–40 characters.");
-  const ints = { months: [0, 60], price_cents: [0, 10_000_000], connections: [1, 10], profiles: [1, 5], referral_invites: [0, 10], referral_days: [0, 365] };
+  const ints = { months: [0, 60], price_cents: [0, 10_000_000], connections: [1, 10], profiles: [1, 5], referral_invites: [0, 10], referral_months: [0, 60] };
   for (const [key, [min, max]] of Object.entries(ints)) if (!Number.isInteger(next[key]) || next[key] < min || next[key] > max) fail(`${key} must be ${min}–${max}.`);
   if (!/^[A-Z]{3}$/.test(String(next.currency))) fail("Currency must be a 3-letter code such as USD.");
   if (!Array.isArray(next.features) || next.features.some((f) => !FEATURES.includes(f))) fail(`Features must be from: ${FEATURES.join(", ")}.`);
   if (existing.id === "free" && (next.months !== 0 || next.price_cents !== 0)) fail("The free tier has no price or length.");
   if (["free", "legacy"].includes(existing.id) && next.referral_invites) fail("Only paid plans can earn Family & Friend invites.");
-  if (next.referral_invites && !next.referral_days) fail("Set how many days each Family & Friend invite gives.");
+  if (next.referral_invites && !next.referral_months) fail("Set how many months each Family & Friend invite gives.");
   return { name, months: next.months, price_cents: next.price_cents, currency: next.currency, connections: next.connections, profiles: next.profiles,
     features: Array.from(new Set(next.features)), public: next.public ? 1 : 0, active: next.active ? 1 : 0,
-    referral_invites: next.referral_invites, referral_days: next.referral_days };
+    referral_invites: next.referral_invites, referral_months: next.referral_months };
 }
 
 function codeText() {
@@ -689,8 +689,8 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
     const existing = await getPlan(env, match[1]);
     if (!existing) fail("Plan not found.", 404);
     const next = checkPlanEdit(await safeJson(request), existing);
-    await run(env, `UPDATE sub_plans SET name=?2,months=?3,price_cents=?4,currency=?5,connections=?6,profiles=?7,features=?8,public=?9,active=?10,updated_at=?11,referral_invites=?12,referral_days=?13 WHERE id=?1`,
-      [existing.id, next.name, next.months, next.price_cents, next.currency, next.connections, next.profiles, JSON.stringify(next.features), next.public, next.active, at, next.referral_invites, next.referral_days]);
+    await run(env, `UPDATE sub_plans SET name=?2,months=?3,price_cents=?4,currency=?5,connections=?6,profiles=?7,features=?8,public=?9,active=?10,updated_at=?11,referral_invites=?12,referral_months=?13 WHERE id=?1`,
+      [existing.id, next.name, next.months, next.price_cents, next.currency, next.connections, next.profiles, JSON.stringify(next.features), next.public, next.active, at, next.referral_invites, next.referral_months]);
     await done("subscription_plan_updated", null, { plan: existing.id });
     return json({ success: true, plan: await getPlan(env, existing.id) });
   }

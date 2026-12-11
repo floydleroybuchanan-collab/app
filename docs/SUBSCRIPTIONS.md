@@ -195,9 +195,10 @@ Customers can switch the payment method on an unpaid invoice (same reference).
 
 ## Family & Friend invites (paid plans)
 - Buying a 12-month plan (Couch & Chill) gives 1 invite; a 2-year plan (We're Dating Now) gives 2.
-  Lower tiers give none. Set per plan in the panel plan editor (invites per purchase, days per invite).
-- Each invite gives a friend 60 days (12-month) or 120 days (2-year) of the friend plan
-  (`REFERRAL_PLAN`, default tier1 Just Friends). Then the friend is on the free plan unless they buy one.
+  Lower tiers give none. Set per plan in the panel plan editor (invites per purchase, months per invite).
+- Each invite gives a friend 7 months (12-month plan) or 12 months (2-year plan) of the same tier the invite
+  was earned from. Then the friend is on the free plan unless they buy one. A friend's time never earns
+  invites (it is not a purchase); if the friend later buys a 12-month or 2-year plan, they earn invites.
 - Only real purchases earn invites (approved invoice, provider payment, gift code of the full plan
   length), not time the owner gives by hand. A reversed payment takes back its unused invites.
 - Used invites come back only with the next 12-month or 2-year purchase. Unused invites end with the

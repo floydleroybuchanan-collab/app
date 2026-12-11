@@ -1352,9 +1352,9 @@ function SettingsScreenContent() {
                   <>
                     <InfoRow label="Invites available" value={`${referral.available} of ${referral.limit}`} />
                     <InfoRow label="Friends using an invite now" value={String(referral.active_accounts)} />
-                    {referral.reward_days ? <InfoRow label="Each invite gives a friend" value={`${referral.reward_days} days${referral.friend_plan ? ` of ${referral.friend_plan}` : ""}`} /> : null}
+                    {referral.reward_months ? <InfoRow label="Each invite gives a friend" value={`${referral.reward_months} months${referral.friend_plan ? ` of ${referral.friend_plan}` : ""}`} /> : null}
                     {referral.renews_at ? <InfoRow label="Use your invites by" value={formatAccountDateTime(referral.renews_at)} /> : null}
-                    <Text style={styles.help}>{referral.generation_disabled_reason || "12-month plans come with 1 invite (60 days for your friend) and 2-year plans with 2 invites (120 days each). A used invite comes back when you renew a 12-month or 2-year plan. A code nobody uses within 7 days returns to you. When a friend's days end they move to the free plan unless they buy one."}</Text>
+                    <Text style={styles.help}>{referral.generation_disabled_reason || "12-month plans come with 1 invite (7 months for your friend) and 2-year plans with 2 invites (12 months each), on the same plan as yours. A used invite comes back when you renew a 12-month or 2-year plan. A code nobody uses within 7 days returns to you. When a friend's days end they move to the free plan unless they buy one."}</Text>
                   </>
                 ) : (
                   <>

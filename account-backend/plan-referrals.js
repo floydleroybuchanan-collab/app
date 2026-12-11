@@ -2,8 +2,8 @@
 //
 // Buying a plan that rewards invites (by default the 12-month plan: 1 invite,
 // the 2-year plan: 2) gives the customer that many invites. Each one, once
-// a friend registers with it, gives the friend a set number of days (60 / 120
-// by default) on the friend plan (REFERRAL_PLAN, default tier1); after that the
+// a friend registers with it, gives the friend a set number of months (7 / 12
+// by default) on the SAME plan the invite was earned from; after that the
 // friend is on the free plan unless they buy one.
 //
 // - Invites come only with a real purchase (approved invoice, provider payment,
@@ -16,7 +16,7 @@
 // The app's existing Family & Friend Invites screen reads this through the same
 // /referrals routes (with mode "plan").
 
-import { getPlan, setPlanUntil, subscriptionsEnabled } from "./subscriptions.js";
+import { addMonths, getPlan, setPlanUntil, subscriptionsEnabled } from "./subscriptions.js";
 
 const DAY = 86400, CODE_DAYS = 7;
 const now = () => Math.floor(Date.now() / 1000);
@@ -27,17 +27,16 @@ const run = (env, sql, values = []) => stmt(env, sql, values).run();
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
-export const friendPlanId = (env) => String(env.REFERRAL_PLAN || "tier1");
 
 /** After a qualifying purchase: add the plan's invites, valid until the plan time ends. */
 export async function grantReferralInvites(env, userId, planId, months, sourceRef, paidUntil) {
   if (!subscriptionsEnabled(env)) return 0;
   const plan = await getPlan(env, planId);
-  if (!plan || !plan.referral_invites || !plan.referral_days || Number(months) < plan.months) return 0;
+  if (!plan || !plan.referral_invites || !plan.referral_months || Number(months) < plan.months) return 0;
   const at = now();
   for (let i = 0; i < plan.referral_invites; i++)
-    await run(env, `INSERT INTO sub_referrals(id,owner_user_id,source_ref,plan_id,days,status,granted_at,valid_until) VALUES(?1,?2,?3,?4,?5,'available',?6,?7)`,
-      [crypto.randomUUID(), userId, String(sourceRef).slice(0, 120), plan.id, plan.referral_days, at, Number(paidUntil)]);
+    await run(env, `INSERT INTO sub_referrals(id,owner_user_id,source_ref,plan_id,months,status,granted_at,valid_until) VALUES(?1,?2,?3,?4,?5,'available',?6,?7)`,
+      [crypto.randomUUID(), userId, String(sourceRef).slice(0, 120), plan.id, plan.referral_months, at, Number(paidUntil)]);
   return plan.referral_invites;
 }
 
@@ -61,21 +60,22 @@ export async function planReferralSummary(env, user) {
   const live = list.filter((r) => ["available", "unused"].includes(r.status));
   const available = live.filter((r) => r.status === "available").length;
   const current = list.filter((r) => r.valid_until > at || r.status === "active");
-  const friendPlan = await getPlan(env, friendPlanId(env));
-  const days = live[0]?.days || null;
+  // The friend gets the tier the invite was earned from.
+  const friendPlan = live[0] ? await getPlan(env, live[0].plan_id) : null;
+  const months = live[0]?.months || null;
   const invitations = list.filter((r) => r.status !== "available").map((r) => {
     const ended = r.status === "active" && (!r.friend_until || Number(r.friend_until) <= at);
     return { id: r.id, invite_code: r.invite_code || "", status: r.status === "unused" ? "unused" : r.status === "active" ? (ended ? "account_expired" : "active") : "code_expired",
       network_slot_number: null, created_at: Number(r.code_created_at || r.granted_at), expires_at: Number(r.code_expires_at || r.valid_until),
       redeemed_at: r.redeemed_at === null ? null : Number(r.redeemed_at), ended_at: ended ? Number(r.friend_until || at) : r.status === "expired" ? Number(r.valid_until) : null,
-      end_reason: null, account_expires_at: r.status === "active" && r.friend_until ? Number(r.friend_until) : null, friend: r.friend_name || null, days: Number(r.days) };
+      end_reason: null, account_expires_at: r.status === "active" && r.friend_until ? Number(r.friend_until) : null, friend: r.friend_name || null, months: Number(r.months) };
   });
   return {
     mode: "plan", limit: current.length, active_limit: current.length, available, used: list.filter((r) => r.status === "active").length,
     active: live.filter((r) => r.status === "unused").length, active_accounts: invitations.filter((i) => i.status === "active").length,
     occupied: 0, network_available: available, cycle_started_at: Number(current[0]?.granted_at || 0), renews_at: Number(live[0]?.valid_until || 0),
-    reward_days: days, friend_plan: friendPlan?.name || null,
-    ...(live.length ? {} : { generation_disabled_reason: "Family & Friend invites come with 12-month and 2-year plans: 1 invite with 12 months, 2 with 2 years. Buy or renew one of those to get invites." }),
+    reward_months: months, friend_plan: friendPlan?.name || null,
+    ...(live.length ? {} : { generation_disabled_reason: "Family & Friend invites come with 12-month and 2-year plans: 1 invite with 12 months (7 months for a friend), 2 with 2 years (12 months each). Buy or renew one of those to get invites." }),
     invitations,
   };
 }
@@ -90,7 +90,7 @@ export async function createPlanReferral(env, user) {
     const code = "FRIEND-" + Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => ALPHABET[b % 32]).join("").replace(/(.{5})/, "$1-");
     const result = await run(env, `UPDATE sub_referrals SET status='unused',invite_code=?2,code_created_at=?3,code_expires_at=?4 WHERE id=?1 AND status='available'
       AND NOT EXISTS(SELECT 1 FROM sub_referrals WHERE invite_code=?2)`, [credit.id, code, at, Math.min(at + CODE_DAYS * DAY, Number(credit.valid_until))]);
-    if (Number(result?.meta?.changes || 0)) return { id: credit.id, invite_code: code, status: "unused", created_at: at, expires_at: Math.min(at + CODE_DAYS * DAY, Number(credit.valid_until)), days: Number(credit.days) };
+    if (Number(result?.meta?.changes || 0)) return { id: credit.id, invite_code: code, status: "unused", created_at: at, expires_at: Math.min(at + CODE_DAYS * DAY, Number(credit.valid_until)), months: Number(credit.months) };
   }
   fail("Could not make a code right now. Try again.", 503);
 }
@@ -116,6 +116,7 @@ export async function redeemPlanReferral(env, referral, friendId) {
   const at = now();
   const claimed = await run(env, "UPDATE sub_referrals SET status='active',redeemed_by=?2,redeemed_at=?3,invite_code=NULL WHERE id=?1 AND status='unused'", [referral.id, friendId, at]);
   if (!Number(claimed?.meta?.changes || 0)) return false;
-  await setPlanUntil(env, friendId, friendPlanId(env), at + Number(referral.days) * DAY, referral.owner_user_id, "Friend invite");
+  // The friend's time: the invite's months on the same tier. It never earns invites itself (not a purchase).
+  await setPlanUntil(env, friendId, referral.plan_id, addMonths(at, Number(referral.months)), referral.owner_user_id, "Friend invite");
   return true;
 }

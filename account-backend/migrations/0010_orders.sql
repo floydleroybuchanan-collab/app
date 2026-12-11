@@ -85,11 +85,11 @@ CREATE TABLE IF NOT EXISTS sub_reminders (
 );
 
 -- Family & Friend invites earned by plans: how many invites a purchase of the
--- plan gives, and how many days each invite gives the friend.
+-- plan gives, and how many months each invite gives the friend (same tier).
 ALTER TABLE sub_plans ADD COLUMN referral_invites INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE sub_plans ADD COLUMN referral_days INTEGER NOT NULL DEFAULT 0;
-UPDATE sub_plans SET referral_invites=1, referral_days=60 WHERE id='tier4';
-UPDATE sub_plans SET referral_invites=2, referral_days=120 WHERE id='tier5';
+ALTER TABLE sub_plans ADD COLUMN referral_months INTEGER NOT NULL DEFAULT 0;
+UPDATE sub_plans SET referral_invites=1, referral_months=7 WHERE id='tier4';
+UPDATE sub_plans SET referral_invites=2, referral_months=12 WHERE id='tier5';
 
 -- One row per invite earned. available -> unused (code made) -> active (friend joined);
 -- or expired (plan time ended) / revoked (payment reversed).
@@ -98,7 +98,7 @@ CREATE TABLE IF NOT EXISTS sub_referrals (
  owner_user_id TEXT NOT NULL,
  source_ref TEXT NOT NULL,
  plan_id TEXT NOT NULL,
- days INTEGER NOT NULL,
+ months INTEGER NOT NULL,
  status TEXT NOT NULL CHECK(status IN('available','unused','active','expired','revoked')),
  granted_at INTEGER NOT NULL,
  valid_until INTEGER NOT NULL,

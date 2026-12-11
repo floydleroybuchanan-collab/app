@@ -26,14 +26,14 @@ async function buy(f, c, planId) {
 }
 const summary = async (f, c) => (await f.request("/referrals", { token: c.token })).body.referral;
 
-test("12-month plans earn 1 invite (60 days for the friend); lower tiers earn none", async () => {
+test("12-month plans earn 1 invite (7 months for the friend); lower tiers earn none", async () => {
   const f = setup(); const c = await invited(f, "yearly");
   await buy(f, c, "tier3");
   let s = await summary(f, c);
   assert.equal(s.mode, "plan"); assert.equal(s.available, 0); assert.match(s.generation_disabled_reason, /12-month and 2-year plans/);
   await buy(f, c, "tier4");
   s = await summary(f, c);
-  assert.equal(s.available, 1); assert.equal(s.reward_days, 60); assert.equal(s.friend_plan, "Just Friends");
+  assert.equal(s.available, 1); assert.equal(s.reward_months, 7); assert.equal(s.friend_plan, "Couch & Chill");
 
   const made = await f.request("/referrals/invites", { method: "POST", token: c.token });
   assert.equal(made.status, 201); assert.match(made.body.invitation.invite_code, /^FRIEND-[A-Z0-9]{5}-[A-Z0-9]{5}$/);
@@ -42,7 +42,7 @@ test("12-month plans earn 1 invite (60 days for the friend); lower tiers earn no
   const friend = await f.request("/auth/register", { method: "POST", body: { invite_code: made.body.invitation.invite_code, username: "buddy", email: "buddy@example.test", password: PASSWORD } });
   assert.equal(friend.status, 201);
   const ent = (await f.request("/me/entitlements", { token: friend.body.token })).body.entitlements;
-  assert.equal(ent.plan.id, "tier1"); assert.ok(Math.abs(ent.paid_until - (NOW() + 60 * DAY)) < 60);
+  assert.equal(ent.plan.id, "tier4", "the friend gets the tier the invite came from"); assert.ok(Math.abs(ent.paid_until - addMonths(NOW(), 7)) < 60, "7 months");
   s = await summary(f, c);
   assert.equal(s.available, 0); assert.equal(s.active_accounts, 1); assert.equal(s.invitations[0].friend, "buddy");
   assert.equal((await f.request("/auth/register", { method: "POST", body: { invite_code: made.body.invitation.invite_code, username: "second", email: "s2@example.test", password: PASSWORD } })).status, 409);
@@ -57,11 +57,11 @@ test("12-month plans earn 1 invite (60 days for the friend); lower tiers earn no
   assert.equal((await summary(f, c)).available, 1);
 });
 
-test("2-year plans earn 2 invites of 120 days; unused codes come back; invites end with the plan; a reversal takes them back", async () => {
+test("2-year plans earn 2 invites of 12 months; unused codes come back; invites end with the plan; a reversal takes them back", async () => {
   const f = setup(); const c = await invited(f, "twoyear");
   const ref = await buy(f, c, "tier5");
   let s = await summary(f, c);
-  assert.equal(s.available, 2); assert.equal(s.reward_days, 120);
+  assert.equal(s.available, 2); assert.equal(s.reward_months, 12); assert.equal(s.friend_plan, "We're Dating Now");
   const code = (await f.request("/referrals/invites", { method: "POST", token: c.token })).body.invitation.invite_code;
   f.db.prepare("UPDATE sub_referrals SET code_expires_at=? WHERE invite_code=?").run(NOW() - 1, code);
   assert.equal((await summary(f, c)).available, 2, "an unused code returns after 7 days");
@@ -79,9 +79,9 @@ test("time the owner gives by hand earns no invites; the plan editor sets the nu
   const f = setup(); const c = await invited(f, "gifted");
   await f.request(`/admin/subscriptions/${c.id}/grant`, { method: "POST", token: f.ownerToken, body: { plan_id: "tier5", months: 24 } });
   assert.equal((await summary(f, c)).available, 0);
-  const r = await f.request("/admin/subscription-plans/tier3", { method: "PUT", token: f.ownerToken, body: { referral_invites: 1, referral_days: 30 } });
+  const r = await f.request("/admin/subscription-plans/tier3", { method: "PUT", token: f.ownerToken, body: { referral_invites: 1, referral_months: 3 } });
   assert.equal(r.status, 200); assert.equal(r.body.plan.referral_invites, 1);
-  assert.equal((await f.request("/admin/subscription-plans/free", { method: "PUT", token: f.ownerToken, body: { referral_invites: 1, referral_days: 30 } })).status, 400);
+  assert.equal((await f.request("/admin/subscription-plans/free", { method: "PUT", token: f.ownerToken, body: { referral_invites: 1, referral_months: 3 } })).status, 400);
 });
 
 test("upgrading mid-plan moves to the new tier and keeps the time left (2 weeks + 9 months)", async () => {
@@ -92,4 +92,18 @@ test("upgrading mid-plan moves to the new tier and keeps the time left (2 weeks 
   await buy(f, c, "tier3");
   const ent = (await f.request("/me/entitlements", { token: c.token })).body.entitlements;
   assert.equal(ent.plan.id, "tier3"); assert.equal(ent.paid_until, addMonths(twoWeeks, 9));
+});
+
+test("a friend gets 12 months of the 2-year tier, earns no invites from it, but does from their own purchase", async () => {
+  const f = setup(); const c = await invited(f, "bigspender");
+  await buy(f, c, "tier5");
+  const code = (await f.request("/referrals/invites", { method: "POST", token: c.token })).body.invitation.invite_code;
+  const friend = await f.request("/auth/register", { method: "POST", body: { invite_code: code, username: "pal", email: "pal@example.test", password: PASSWORD } });
+  const ent = (await f.request("/me/entitlements", { token: friend.body.token })).body.entitlements;
+  assert.equal(ent.plan.id, "tier5"); assert.ok(Math.abs(ent.paid_until - addMonths(NOW(), 12)) < 60, "12 months");
+  const pal = { id: friend.body.user.id, token: friend.body.token };
+  assert.equal((await summary(f, pal)).available, 0, "an invited friend has no invites to give");
+  assert.equal((await f.request("/referrals/invites", { method: "POST", token: pal.token })).status, 409);
+  await buy(f, pal, "tier4");
+  assert.equal((await summary(f, pal)).available, 1, "buying a 12-month plan themselves earns an invite");
 });
