@@ -3,6 +3,7 @@ import { appControls, recordServiceError } from './app-controls.js';
 import { webhook, botScheduled } from './bot-telegram.js';
 import { registerInvitedAccount } from "./registration-service.js";
 import { buildReferralSummary, createReferralInvitation, deleteReferralHistory, releaseReferralForAccount } from "./referral-service.js";
+import { entitlements, openSignup, redeemCode, startTrial, subscriptionSources, subscriptionsEnabled, sweepSubscriptions } from "./subscriptions.js";
 const DAY = 86400;
 const SESSION_DAYS = 30;
 const PBKDF2_ITERATIONS = 60000;
@@ -54,6 +55,27 @@ export default {
         return json({ success: true, user: publicUser(auth.user) });
       }
       if (path === "/content/access" && request.method === "GET") return await createContentAccess(request, env);
+      // Paid plans (all inert unless SUBSCRIPTIONS=on; see subscriptions.js).
+      if (path === "/me/entitlements" && request.method === "GET") {
+        const auth = await requireUser(request, env);
+        if (!auth.ok) return auth.response;
+        return json({ success: true, entitlements: await entitlements(env, auth.user) });
+      }
+      if (path === "/trial/start" && request.method === "POST") {
+        const auth = await requireUser(request, env);
+        if (!auth.ok) return auth.response;
+        return json({ success: true, entitlements: await startTrial(env, auth.user, await safeJson(request)) });
+      }
+      if (path === "/redeem" && request.method === "POST") {
+        const auth = await requireUser(request, env);
+        if (!auth.ok) return auth.response;
+        return json({ success: true, entitlements: await redeemCode(env, auth.user, await safeJson(request)) });
+      }
+      if (path === "/auth/signup" && request.method === "POST") return await openSignup(request, env, { safeJson, json, hashPassword, issueSession, publicUser, audit });
+      if (path === "/checkout" && request.method === "POST" && subscriptionsEnabled(env)) {
+        // Card, crypto and other providers plug in here once chosen.
+        return json({ success: false, code: "payments_not_ready", error: "Online payment is not set up yet. Use a gift code, or contact support." }, 501);
+      }
       if (path === "/me" && request.method === "DELETE") {
         const auth = await requireUser(request, env);
         if (!auth.ok) return auth.response;
@@ -101,13 +123,15 @@ export default {
         console.error(JSON.stringify({event:'account_service_error',status}));
         if(ctx) ctx.waitUntil(recordServiceError(env)); else await recordServiceError(env);
       }
-      return json({ success: false, error: status >= 500 ? "The account service could not complete this request." : error.message }, status);
+      return json({ success: false, error: status >= 500 ? "The account service could not complete this request." : error.message,
+        ...(status < 500 && error?.code ? { code: String(error.code) } : {}) }, status);
     }
   },
 
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(purgeExpiredAccounts(env, 1000));
     ctx.waitUntil(botScheduled(env));
+    ctx.waitUntil(sweepSubscriptions(env));
   },
 };
 
@@ -240,7 +264,10 @@ async function createContentAccess(request, env) {
   // previously looked like a successful login, then every secondary refresh
   // failed with zero health. Slots three/four can be enabled later, but each
   // configured slot must always contain both its playlist and Guide address.
-  if (!sources.ready) {
+  // With paid plans on: only plans that include supplied channels get them, and
+  // a customer with their own reseller line gets that line instead of the shared ones.
+  const ownLine = subscriptionsEnabled(env) ? await subscriptionSources(env, auth.user) : null;
+  if (!ownLine && !sources.ready) {
     return json({ success: false, error: "The supplied Charming MediaLab playlist and Guide sources are not fully configured." }, 503);
   }
   const expiresAt = Number(auth.session.expires_at);
@@ -248,7 +275,7 @@ async function createContentAccess(request, env) {
   // account/session check, over this HTTPS response, so Android can contact
   // providers directly with the same M3U/XMLTV transport used by build #150.
   // This avoids changing the request origin to a Cloudflare data-center IP.
-  const contentSources = sources.configured.map((configured) => ({
+  const contentSources = ownLine || sources.configured.map((configured) => ({
     id: configured.id,
     playlist_url: configured.playlistUrl,
     epg_url: configured.epgUrl,
