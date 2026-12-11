@@ -213,3 +213,53 @@ test("recent accounts: list the last 60 days with their old end date, then give 
   assert.match(text, /^Username,Email,Created,Created by,Old end date,Plan now,Plan ends,On Mr\. Charm/);
   assert.match(text, /recentone,recentone@example\.test,/); assert.doesNotMatch(text, /oldtimer/);
 });
+
+test("strict required update: old customer apps are signed out and cannot sign in, with the owner's message; admins are not", async () => {
+  const f = fixture(); f.user("viewer"); const t = f.token("viewer");
+  const rev = (await f.request("/admin/app-settings", { token: f.ownerToken })).body.settings.revision;
+  const saved = await f.request("/admin/app-settings", { method: "PUT", token: f.ownerToken, body: { revision: rev, multiview_max: 4, provider_limits: { primary: 0, secondary: 0, tertiary: 0, quaternary: 0 },
+    update: { version_code: 2800, message: "Update to 2.8 from Downloader code 2977459.", url: "https://example.test/dl", required: true, mode: "strict" } } });
+  assert.equal(saved.status, 200); assert.equal(saved.body.settings.update.mode, "strict");
+  const worker = (await import("../worker.js")).default;
+  const call = (path, init = {}, version) => worker.fetch(new Request("https://t.example" + path, { ...init, headers: { "Content-Type": "application/json", ...(init.headers || {}), ...(version ? { "X-Charm-App-Version": String(version) } : {}) } }), f.env);
+  const content = await call("/content/access", { headers: { Authorization: "Bearer " + t } });
+  assert.equal(content.status, 403); const cbody = await content.json();
+  assert.equal(cbody.code, "update_required"); assert.match(cbody.error, /Downloader code 2977459/);
+  const login = await call("/auth/login", { method: "POST", body: JSON.stringify({ login: "viewer", password: PASSWORD }) });
+  assert.equal(login.status, 426); assert.match((await login.json()).error, /out of date/);
+  assert.equal((await call("/auth/login", { method: "POST", body: JSON.stringify({ login: "viewer", password: PASSWORD }) }, 2800)).status, 200, "the new app signs in");
+  assert.equal((await call("/auth/login", { method: "POST", body: JSON.stringify({ login: "owner", password: PASSWORD }) })).status, 200, "the admin panel is not blocked");
+  assert.equal((await call("/auth/login", { method: "POST", body: JSON.stringify({ login: "viewer", password: "wrong-password-123" }) })).status, 401, "the update message never helps guess passwords");
+});
+
+test("with paid plans on, signing in after the account's time ended drops it to free instead of deleting it", async () => {
+  const f = setup(); f.user("lapsed", { expires_at: NOW() - 10, created_at: NOW() - 50 * DAY });
+  const r = await f.request("/auth/login", { method: "POST", body: { login: "lapsed", password: PASSWORD } });
+  assert.equal(r.status, 200);
+  assert.equal((await f.request("/me/entitlements", { token: r.body.token })).body.entitlements.status, "free");
+});
+
+test("payments 30 per page, a PDF of a page, a PDF of every paid account, and recent or unlimited account PDFs", async () => {
+  const f = setup();
+  const users = []; for (let i = 0; i < 3; i++) users.push(f.user("payer" + i, { created_at: NOW() - (i + 1) * DAY }));
+  for (let i = 0; i < 33; i++) f.db.prepare("INSERT INTO sub_payments(id,user_id,plan_id,provider,provider_ref,amount_cents,currency,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)")
+    .run("p" + i, users[i % 3].id, "tier1", "manual:m1", "CM-AAAA-" + String(i).padStart(6, "0"), 2100, "USD", i === 0 ? "refunded" : "paid", NOW() - i * 60);
+  const page1 = (await f.request("/admin/subscription-payments", { token: f.ownerToken })).body;
+  assert.equal(page1.total, 33); assert.equal(page1.pages, 2); assert.equal(page1.payments.length, 30);
+  const page2 = (await f.request("/admin/subscription-payments?page=2", { token: f.ownerToken })).body;
+  assert.equal(page2.payments.length, 3); assert.equal(page2.page, 2);
+  const staff = await f.staff("checker", { can_approve_payments: 1 });
+  assert.equal((await f.request("/admin/subscription-payments", { token: staff.token })).status, 403, "owner only");
+  const worker = (await import("../worker.js")).default;
+  const pdf = async (path) => { const r = await worker.fetch(new Request("https://t.example" + path, { headers: { Authorization: "Bearer " + f.ownerToken } }), f.env); return { r, text: Buffer.from(await r.arrayBuffer()).toString("latin1") }; };
+  let out = await pdf("/admin/subscription-payments.pdf?page=1");
+  assert.equal(out.r.headers.get("Content-Type"), "application/pdf"); assert.match(out.r.headers.get("Content-Disposition"), /payments-page-1\.pdf/);
+  assert.ok(out.text.startsWith("%PDF-1.4")); assert.match(out.text, /\(Page total \\\(paid\\\)\) Tj/); assert.match(out.text, /\/Count 1 /);
+  out = await pdf("/admin/subscription-paid-accounts.pdf");
+  assert.match(out.text, /\(payer0\) Tj/); assert.match(out.text, /\(\$210\.00\) Tj/, "payer0: 11 payments, 1 refunded, so 10 x $21");
+  f.user("forever", { created_at: NOW() - 5 * DAY, expires_at: null });
+  out = await pdf("/admin/subscription-recent.pdf?days=60&unlimited=1");
+  assert.match(out.text, /\(forever\) Tj/); assert.doesNotMatch(out.text, /\(payer1\) Tj/);
+  const list = (await f.request("/admin/subscription-recent?days=60&unlimited=1", { token: f.ownerToken })).body.accounts;
+  assert.deepEqual(list.map((a) => a.username), ["forever"]);
+});

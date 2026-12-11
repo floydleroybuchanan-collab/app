@@ -11,6 +11,7 @@
 
 import { lastReminders, remindNow } from "./reminders.js";
 import { grantReferralInvites } from "./plan-referrals.js";
+import { pdfResponse, renderTablePdf } from "./report-pdf.js";
 
 const DAY = 86400;
 // supplied_channels: the paid channels (own line or shared sources).
@@ -578,18 +579,64 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
   }
   // Recent accounts: everyone created in the last N days (who made them, their old end date,
   // their plan now), as a list or a spreadsheet; then give a tier to the ones the owner picks.
-  if ((path === "/admin/subscription-recent" || path === "/admin/subscription-recent.csv") && method === "GET") {
+  // Payments, 30 per page (list or a PDF of one page), and every paid account as one PDF.
+  const methodNames = async () => Object.fromEntries((await rows(env, "SELECT id,name FROM sub_payment_methods").catch(() => [])).map((m) => [m.id, m.name]));
+  const paidWith = (names, provider) => provider.startsWith("manual:") ? names[provider.slice(7)] || "Manual payment" : provider === "code" ? "Gift code" : provider === "manual" ? "Added by owner" : provider;
+  const day = (t) => (t ? new Date(Number(t) * 1000).toISOString().slice(0, 10) : "");
+  const cash = (cents, currency) => (currency === "USD" ? "$" : (currency || "") + " ") + (Number(cents) / 100).toFixed(2);
+  if ((path === "/admin/subscription-payments" || path === "/admin/subscription-payments.pdf") && method === "GET") {
+    const pageSize = 30, total = Number((await first(env, "SELECT COUNT(*) AS n FROM sub_payments WHERE amount_cents>0"))?.n || 0);
+    const pages = Math.max(1, Math.ceil(total / pageSize)), page = Math.min(pages, Math.max(1, Math.floor(Number(url.searchParams.get("page") || 1))));
+    const list = await rows(env, `SELECT p.created_at,p.provider,p.provider_ref,p.amount_cents,p.currency,p.status,u.username,u.email,pl.name AS plan_name
+      FROM sub_payments p LEFT JOIN users u ON u.id=p.user_id LEFT JOIN sub_plans pl ON pl.id=p.plan_id WHERE p.amount_cents>0
+      ORDER BY p.created_at DESC,p.id LIMIT ?1 OFFSET ?2`, [pageSize, (page - 1) * pageSize]);
+    const names = await methodNames();
+    const items = list.map((p) => ({ date: Number(p.created_at), customer: p.username || "(deleted account)", email: p.email || "", plan: p.plan_name || "",
+      paid_with: paidWith(names, p.provider), reference: p.provider.startsWith("manual:") ? p.provider_ref : "", amount_cents: Number(p.amount_cents), currency: p.currency, status: p.status }));
+    if (path.endsWith(".pdf")) {
+      const paidOnPage = items.filter((i) => i.status === "paid");
+      return pdfResponse(renderTablePdf({ title: `Payments, page ${page} of ${pages}`, subtitle: `${total} payments in all, 30 per page, newest first. Refunded and reversed payments are marked.`,
+        columns: [{ label: "Date", width: 9 }, { label: "Customer", width: 14 }, { label: "Email", width: 20 }, { label: "Plan", width: 13 }, { label: "Paid with", width: 12 },
+          { label: "Reference", width: 14 }, { label: "Amount", width: 9, align: "right" }, { label: "Status", width: 9 }],
+        rows: items.map((i) => [day(i.date), i.customer, i.email, i.plan, i.paid_with, i.reference, cash(i.amount_cents, i.currency), i.status === "paid" ? "Paid" : i.status]),
+        totals: ["", "Page total (paid)", "", "", "", "", cash(paidOnPage.reduce((n, i) => n + i.amount_cents, 0), paidOnPage[0]?.currency || "USD"), ""] }),
+        `Charming-MediaLab-payments-page-${page}.pdf`);
+    }
+    return json({ success: true, page, pages, total, page_size: pageSize, payments: items });
+  }
+  if (path === "/admin/subscription-paid-accounts.pdf" && method === "GET") {
+    const list = await rows(env, `SELECT u.username,u.email,s.status,pl.name AS plan_name,s.paid_until,COUNT(p.id) AS payments,SUM(CASE WHEN p.status='paid' THEN p.amount_cents ELSE 0 END) AS paid_cents,
+        MAX(p.currency) AS currency,MAX(p.created_at) AS last_paid
+      FROM sub_payments p JOIN users u ON u.id=p.user_id LEFT JOIN sub_accounts s ON s.user_id=u.id LEFT JOIN sub_plans pl ON pl.id=s.plan_id
+      WHERE p.amount_cents>0 GROUP BY u.id ORDER BY lower(u.username)`);
+    const grand = list.reduce((n, r) => n + Number(r.paid_cents || 0), 0);
+    await audit(env, null, auth.user.id, "paid_accounts_exported", String(list.length));
+    return pdfResponse(renderTablePdf({ title: "Every paid account", subtitle: `${list.length} accounts that have paid. Totals count paid payments only (not refunded or reversed).`,
+      columns: [{ label: "Customer", width: 14 }, { label: "Email", width: 22 }, { label: "Plan now", width: 14 }, { label: "Plan ends", width: 10 }, { label: "Payments", width: 8, align: "right" },
+        { label: "Total paid", width: 11, align: "right" }, { label: "Last paid", width: 10 }],
+      rows: list.map((r) => [r.username, r.email, r.status === "active" ? r.plan_name : r.status === "legacy" ? "Unlimited" : r.status === "trial" ? "Trial" : "Free", day(r.paid_until), String(r.payments),
+        cash(r.paid_cents || 0, r.currency || "USD"), day(r.last_paid)]),
+      totals: ["Total", "", "", "", String(list.reduce((n, r) => n + Number(r.payments), 0)), cash(grand, list[0]?.currency || "USD"), ""] }), "Charming-MediaLab-paid-accounts.pdf");
+  }
+  if ((path === "/admin/subscription-recent" || path === "/admin/subscription-recent.csv" || path === "/admin/subscription-recent.pdf") && method === "GET") {
     const days = Math.min(3650, Math.max(1, Math.floor(Number(url.searchParams.get("days") || 60))));
+    const unlimitedOnly = url.searchParams.get("unlimited") === "1";
     const list = await rows(env, `SELECT u.id,u.username,u.email,u.created_at,u.expires_at AS old_end,u.status AS account_status,
         COALESCE(c.username, CASE a.origin WHEN 'referral' THEN 'Family/friend invite' ELSE 'Unknown' END) AS created_by,
         s.status AS plan_status,p.name AS plan_name,s.paid_until,
         EXISTS(SELECT 1 FROM bot_members m WHERE m.account_id=u.id) AS on_telegram
       FROM users u LEFT JOIN admin_user_attribution a ON a.user_id=u.id LEFT JOIN users c ON c.id=a.admin_user_id
       LEFT JOIN sub_accounts s ON s.user_id=u.id LEFT JOIN sub_plans p ON p.id=s.plan_id
-      WHERE u.role='user' AND u.created_at>=?1 ORDER BY u.created_at DESC LIMIT 2000`, [at - days * DAY]);
+      WHERE u.role='user' AND u.created_at>=?1 ${unlimitedOnly ? "AND u.expires_at IS NULL AND (s.status IS NULL OR s.status='legacy')" : ""} ORDER BY u.created_at DESC LIMIT 2000`, [at - days * DAY]);
     const out = list.map((r) => ({ id: r.id, username: r.username, email: r.email, created_at: Number(r.created_at), created_by: r.created_by,
       old_end: r.old_end === null ? null : Number(r.old_end), account_status: r.account_status, on_telegram: Number(r.on_telegram) === 1,
       plan: { status: r.plan_status || "free", name: r.plan_name || "Breadcrumbs", paid_until: r.paid_until === null || r.paid_until === undefined ? null : Number(r.paid_until) } }));
+    if (path.endsWith(".pdf")) return pdfResponse(renderTablePdf({ title: `${unlimitedOnly ? "Unlimited accounts" : "Accounts"} created in the last ${days} days`, subtitle: `${out.length} accounts.`,
+      columns: [{ label: "Username", width: 16 }, { label: "Email", width: 26 }, { label: "Created", width: 10 }, { label: "Created by", width: 14 }, { label: "Old end date", width: 11 },
+        { label: "Plan now", width: 13 }, { label: "Mr. Charm", width: 9 }],
+      rows: out.map((r) => [r.username, r.email, new Date(r.created_at * 1000).toISOString().slice(0, 10), r.created_by, r.old_end ? new Date(r.old_end * 1000).toISOString().slice(0, 10) : "Unlimited",
+        r.plan.status === "active" ? r.plan.name : r.plan.status === "legacy" ? "Unlimited" : r.plan.status, r.on_telegram ? "Linked" : "No"]) }),
+      `Charming-MediaLab-${unlimitedOnly ? "unlimited-" : ""}accounts-last-${days}-days.pdf`);
     if (path.endsWith(".csv")) {
       const cellText = (v) => { let t = String(v ?? ""); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
       const day = (t) => (t ? new Date(t * 1000).toISOString().slice(0, 10) : "");

@@ -1,7 +1,18 @@
 "use strict";
 // Plans & Lines (owner only): free tier, trial, paid plans, reseller lines,
 // the line to-do list and gift codes. Uses the shared helpers in panel.js.
-let plansTab = "overview", subStatus = "all", plansCache = null, recentDays = 60, recentPicked = new Set();
+let plansTab = "overview", subStatus = "all", plansCache = null, recentDays = 60, recentPicked = new Set(), moneyPage = 1, recentUnlimited = false;
+
+/** Downloads a file the account service makes (spreadsheet or PDF) with the owner's login. */
+async function downloadReport(path, filename, done) {
+  const response = await fetch(API + path, { headers: { Authorization: "Bearer " + token } });
+  if (response.status === 401) clearSession();
+  if (!response.ok) throw new Error("The file could not be made. Try again.");
+  const url = URL.createObjectURL(await response.blob()), a = el("a");
+  a.href = url; a.download = filename; if (a.click) a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  message(done || "Downloaded.");
+}
 const FEATURE_LABELS = {
   supplied_channels: "All Live TV channels (paid)",
   free_channels: "Free-tier channels (your free line)",
@@ -343,6 +354,23 @@ async function plansMoney(body, ticket) {
   table(body, ["Month", "Taken in", "Refunded or reversed"], Object.entries(months), ([month, m]) => [month, sum(m.paid), sum(m.refunded)]);
   body.append(el("h2", "By month and way of paying"));
   table(body, ["Month", "Paid with", "Payments", "Amount", "Status"], data.rows, (r) => [r.month, r.method, r.count, money(r.cents, r.currency), r.status === "paid" ? "Paid" : r.status]);
+  await moneyPayments(body, ticket);
+}
+
+/** Every payment, 30 per page, with a PDF of the page and a PDF of every paid account. */
+async function moneyPayments(body, ticket) {
+  const data = await api("/admin/subscription-payments?page=" + moneyPage); if (ticket !== generation) return;
+  moneyPage = data.page;
+  body.append(el("h2", "Payments"), el("p", `${data.total} payments · page ${data.page} of ${data.pages} · 30 per page, newest first`, "muted"));
+  table(body, ["Date", "Customer", "Plan", "Paid with", "Reference", "Amount", "Status"], data.payments, (p) =>
+    [date(p.date), cell(p.customer, p.email), p.plan || "—", p.paid_with, p.reference || "—", money(p.amount_cents, p.currency), p.status === "paid" ? "Paid" : p.status]);
+  const pager = el("div", undefined, "form-actions");
+  if (data.page > 1) pager.append(button("Previous page", async () => { moneyPage = data.page - 1; await loadPlans(); }));
+  if (data.page < data.pages) pager.append(button("Next page", async () => { moneyPage = data.page + 1; await loadPlans(); }));
+  pager.append(
+    button("PDF of this page", () => downloadReport("/admin/subscription-payments.pdf?page=" + data.page, "Charming-MediaLab-payments-page-" + data.page + ".pdf", "PDF of page " + data.page + " downloaded."), "primary"),
+    button("PDF of every paid account", () => downloadReport("/admin/subscription-paid-accounts.pdf", "Charming-MediaLab-paid-accounts.pdf", "PDF of every paid account downloaded.")));
+  body.append(pager);
 }
 
 /**
@@ -351,14 +379,17 @@ async function plansMoney(body, ticket) {
  * tier, or download the list as a spreadsheet.
  */
 async function plansRecent(body, ticket) {
-  const data = await api("/admin/subscription-recent?days=" + recentDays); if (ticket !== generation) return;
+  const data = await api("/admin/subscription-recent?days=" + recentDays + (recentUnlimited ? "&unlimited=1" : "")); if (ticket !== generation) return;
   const plans = await plansList(); if (ticket !== generation) return;
   body.append(el("p", "At launch everyone starts on the free plan. Tick the accounts you want to give a tier to. \"Old end date\" is the date each account had before paid plans.", "muted"));
   const bar = el("div", undefined, "toolbar");
   const days = field(bar, "Created in the last (days)", "days", recentDays, "number", { min: 1, max: 3650 });
-  bar.append(button("Show", async () => { recentDays = Math.max(1, Math.min(3650, Number(days.value) || 60)); recentPicked.clear(); await loadPlans(); }),
+  const unlimited = check(bar, "Unlimited accounts only", "unlimited", recentUnlimited);
+  const query = () => "?days=" + recentDays + (recentUnlimited ? "&unlimited=1" : "");
+  bar.append(button("Show", async () => { recentDays = Math.max(1, Math.min(3650, Number(days.value) || 60)); recentUnlimited = unlimited.checked; recentPicked.clear(); await loadPlans(); }),
+    button("Download PDF", () => downloadReport("/admin/subscription-recent.pdf" + query(), "Charming-MediaLab-" + (recentUnlimited ? "unlimited-" : "") + "accounts-last-" + recentDays + "-days.pdf", "PDF downloaded.")),
     button("Download spreadsheet (CSV)", async () => {
-      const response = await fetch(API + "/admin/subscription-recent.csv?days=" + recentDays, { headers: { Authorization: "Bearer " + token } });
+      const response = await fetch(API + "/admin/subscription-recent.csv" + query(), { headers: { Authorization: "Bearer " + token } });
       if (response.status === 401) clearSession();
       if (!response.ok) throw new Error("The spreadsheet could not be made. Try again.");
       const url = URL.createObjectURL(await response.blob()), a = el("a");

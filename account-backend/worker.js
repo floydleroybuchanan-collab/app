@@ -1,5 +1,5 @@
 import { handleAdminRequest } from "./admin-service.js";
-import { appControls, recordServiceError, requestAppVersion } from './app-controls.js';
+import { appControls, appIsOutdated, recordServiceError, requestAppVersion, updateRequiredText } from './app-controls.js';
 import { webhook, botScheduled } from './bot-telegram.js';
 import { registerInvitedAccount } from "./registration-service.js";
 import { buildReferralSummary, createReferralInvitation, deleteReferralHistory, releaseReferralForAccount } from "./referral-service.js";
@@ -204,8 +204,18 @@ async function login(request, env) {
   const now = unixNow();
   if (user.role !== "admin" && user.status === "disabled") return json({ success: false, error: "This Charming MediaLab account has been disabled." }, 403);
   if (user.role !== "admin" && (user.status === "expired" || (user.expires_at !== null && Number(user.expires_at) <= now))) {
-    await deleteAccountData(env, user.id, "account_expired");
-    return json({ success: false, error: "This Charming MediaLab account expired and was permanently removed." }, 403);
+    // Paid plans on: time running out means the free plan, never a deleted account.
+    if (user.status !== "expired" && await accountTimeEnded(env, user)) user.expires_at = null;
+    else {
+      await deleteAccountData(env, user.id, "account_expired");
+      return json({ success: false, error: "This Charming MediaLab account expired and was permanently removed." }, 403);
+    }
+  }
+  // Strict required update: an out-of-date app cannot sign a customer in; the app shows this message.
+  if (user.role !== "admin") {
+    const policy = await appControls(env);
+    if (appIsOutdated(policy, request) && policy.update.mode === "strict")
+      return json({ success: false, code: "update_required", error: updateRequiredText(policy) }, 426);
   }
   await env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE user_id = ?1 AND revoked = 0 AND expires_at <= ?2").bind(user.id, now).run();
   const countRow = await env.DB.prepare("SELECT COUNT(*) AS count FROM sessions WHERE user_id = ?1 AND revoked = 0 AND expires_at > ?2").bind(user.id, now).first();
@@ -301,7 +311,9 @@ async function createContentAccess(request, env) {
   // but they still get the app settings, so they show the update notice.
   // (Apps from before 2.8 accept this empty list and keep the person signed in.)
   const policy = await appControls(env);
-  if (policy.update.required && requestAppVersion(request) < policy.update.version_code) {
+  if (appIsOutdated(policy, request) && auth.user.role !== "admin") {
+    // Strict: the old app signs this person out; its sign-in screen then shows why.
+    if (policy.update.mode === "strict") return json({ success: false, code: "update_required", error: updateRequiredText(policy) }, 403);
     return json({ success: true, content: { expires_at: Number(auth.session.expires_at), app_policy: policy, sources: [], update_required: true } });
   }
   const sources = managedSourceConfiguration(env);

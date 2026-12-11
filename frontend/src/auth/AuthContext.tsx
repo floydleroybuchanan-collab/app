@@ -56,6 +56,11 @@ function pendingNotice(content: AccountApiResult): string {
     : "Your channels are being set up. They will appear soon.";
 }
 
+/** Why the app was signed out: the owner's update message when a newer version is required. */
+function signedOutMessage(content: AccountApiResult, fallback: string): string {
+  return content.data.code === "update_required" && content.data.error ? content.data.error : fallback;
+}
+
 type ContentOutcome = "ok" | "update" | "locked" | "pending" | "revoked" | "unavailable";
 
 /**
@@ -211,7 +216,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!restoring && tokenRef.current !== token) return;
       const outcome = contentOutcome(content);
       if (outcome === "revoked") {
-        await clearLocalSession("Your session expired or was revoked. Please sign in again.");
+        await clearLocalSession(signedOutMessage(content, "Your session expired or was revoked. Please sign in again."));
         return;
       }
       if (outcome === "locked" || outcome === "pending") {
@@ -283,7 +288,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const outcome = contentOutcome(content);
     if (outcome === "revoked") {
       void logoutAccount(result.data.token);
-      return "Your session expired. Please sign in again.";
+      return signedOutMessage(content, "Your session expired. Please sign in again.");
     }
     if (outcome === "update") setNotice(UPDATE_NOTICE);
     else if (outcome !== "ok") {
@@ -318,7 +323,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const outcome = contentOutcome(content);
     if (outcome === "revoked") {
       void logoutAccount(result.data.token);
-      return "Your session expired. Please sign in again.";
+      return signedOutMessage(content, "Your session expired. Please sign in again.");
     }
     if (outcome === "update") setNotice(UPDATE_NOTICE);
     else if (outcome !== "ok") {

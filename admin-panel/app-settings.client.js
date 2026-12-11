@@ -3,7 +3,7 @@ async function loadAppSettings() {
  const data=await api('/admin/app-settings');if(ticket!==generation)return;
  const settings=data.settings;
  const f=form(section,async()=>{
-  await api('/admin/app-settings','PUT',{revision:settings.revision,multiview_max:Number(cap.value),provider_limits:Object.fromEntries(Object.entries(limits).map(([id,input])=>[id,Number(input.value)])),update:{version_code:Number(version.value),message:note.value,url:url.value,required:required.checked},support:{whatsapp_url:whatsapp.value,telegram_url:telegramLink.value}});
+  await api('/admin/app-settings','PUT',{revision:settings.revision,multiview_max:Number(cap.value),provider_limits:Object.fromEntries(Object.entries(limits).map(([id,input])=>[id,Number(input.value)])),update:{version_code:Number(version.value),message:note.value,url:url.value,required:required.checked,mode:mode.value},support:{whatsapp_url:whatsapp.value,telegram_url:telegramLink.value}});
   await loadAppSettings();message('App controls saved. Connected RC.7 apps refresh settings with their account check (normally within five minutes).');
  });
  const cap=select(f,'Maximum multiview panes','multiview_max',[[0,'Disabled'],[1,'1'],[2,'2'],[3,'3'],[4,'4']],settings.multiview_max);
@@ -14,7 +14,8 @@ async function loadAppSettings() {
  const version=field(f,'New Android version code','version',settings.update.version_code,'number',{min:0,max:2100000000});
  const note=field(f,'Message','update_message',settings.update.message,'text',{maxLength:500});
  const url=field(f,'HTTPS download or release page','update_url',settings.update.url,'url',{maxLength:2048});
- const required=check(f,'Required: apps older than this version get no channels until they update','required',settings.update.required===true);
+ const required=check(f,'Required: apps older than this version must update','required',settings.update.required===true);
+ const mode=select(f,'How strict','update_mode',[['soft','Soft: old apps keep running with no channels and keep showing this notice (Video OnDemand still works there)'],['strict','Strict: old apps sign customers out at their next account check (within about 5 minutes, even mid-show) and cannot sign in until they update; the sign-in screen shows this message']],settings.update.mode||'soft');
  f.append(el('h2','Customer support links'),el('p','Shown in the app (Pay for a plan), on invoices and in renewal reminders. Leave empty to hide.','help'));
  const whatsapp=field(f,'WhatsApp link (https://wa.me/...)','whatsapp_url',settings.support?.whatsapp_url||'','url',{maxLength:300});
  const telegramLink=field(f,'Telegram link (https://t.me/...)','telegram_url',settings.support?.telegram_url||'','url',{maxLength:300});

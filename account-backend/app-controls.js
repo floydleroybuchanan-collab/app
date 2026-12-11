@@ -9,7 +9,7 @@ export function validateControls(input) {
  if(!limits||Object.keys(limits).some(k=>!SOURCE_IDS.includes(k))) fail('Invalid provider limits.');
  for(const id of SOURCE_IDS) if(!Number.isInteger(limits[id])||limits[id]<0||limits[id]>4) fail('Provider pane limits must be 0 (unknown) through 4.');
  const update=input.update;
- if(!update||Object.keys(update).some(k=>!['version_code','message','url','required'].includes(k))||!Number.isInteger(update.version_code)||update.version_code<0||update.version_code>2100000000) fail('Invalid update settings.');
+ if(!update||Object.keys(update).some(k=>!['version_code','message','url','required','mode'].includes(k))||!Number.isInteger(update.version_code)||update.version_code<0||update.version_code>2100000000) fail('Invalid update settings.');
  if(typeof update.message!=='string'||update.message.length>500||typeof update.url!=='string'||update.url.length>2048) fail('Update message or link is too long.');
  if(update.url) {
   let parsed;try{parsed=new URL(update.url);}catch{fail('Use a valid HTTPS update link.');}
@@ -18,6 +18,10 @@ export function validateControls(input) {
  if(update.version_code>0&&(!update.message.trim()||!update.url)) fail('An update notice needs a message and HTTPS download page.');
  if(update.required!==undefined&&typeof update.required!=='boolean') fail('Required update must be on or off.');
  const required=update.required===true;
+ // soft: old apps get no channels and keep the update notice (VOD still works there).
+ // strict: old customer apps are signed out and cannot sign in until they update.
+ if(update.mode!==undefined&&!['soft','strict'].includes(update.mode)) fail('Required update must be soft or strict.');
+ const mode=update.mode==='strict'?'strict':'soft';
  if(required&&update.version_code<1) fail('Set the new version code before requiring the update.');
  // Customer support links shown in the app, on invoices and in reminders (optional).
  const support=input.support===undefined?{}:input.support;
@@ -28,13 +32,21 @@ export function validateControls(input) {
   if(parsed.protocol!=='https:'||parsed.username||parsed.password||!hosts.includes(parsed.hostname)||text.length>300) fail('Use an HTTPS '+label+' link ('+hosts[0]+').');
   return text;
  };
- return {multiview_max:max,provider_limits:Object.fromEntries(SOURCE_IDS.map(k=>[k,limits[k]])),update:{version_code:update.version_code,message:update.message.trim(),url:update.url.trim(),required},
+ return {multiview_max:max,provider_limits:Object.fromEntries(SOURCE_IDS.map(k=>[k,limits[k]])),update:{version_code:update.version_code,message:update.message.trim(),url:update.url.trim(),required,mode},
   support:{whatsapp_url:link(support.whatsapp_url,['wa.me','api.whatsapp.com','whatsapp.com','www.whatsapp.com'],'WhatsApp'),telegram_url:link(support.telegram_url,['t.me','telegram.me'],'Telegram')}};
 }
 /** The app version a request came from (0 = an app from before 2.8, which does not say). */
 export function requestAppVersion(request) {
  const value=Number(request.headers.get('X-Charm-App-Version')||0);
  return Number.isInteger(value)&&value>0?value:0;
+}
+/** True when the owner requires a newer app than the one making this request. */
+export function appIsOutdated(policy,request){
+ return !!policy?.update?.required&&requestAppVersion(request)<policy.update.version_code;
+}
+/** What an outdated app is told (shown on its sign-in screen in strict mode). */
+export function updateRequiredText(policy){
+ return ('This version of Charming MediaLab is out of date. '+(policy.update.message||'Install the new version to keep watching.')+(policy.update.url?' Download: '+policy.update.url:'')).slice(0,700);
 }
 export async function appControls(env) {
  const row=await env.DB.prepare('SELECT json,revision FROM app_controls WHERE id=1').first();
