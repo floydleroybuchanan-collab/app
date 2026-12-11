@@ -213,6 +213,23 @@ export async function removeTime(env, userId, months, actor, reason) {
   return { ended: false, paid_until: until };
 }
 
+/** Put an account on a paid plan until an exact date (no payment recorded). */
+export async function setPlanUntil(env, userId, planId, until, actor, note) {
+  const at = now();
+  const plan = await getPlan(env, planId);
+  if (!plan || !plan.active || ["free", "legacy"].includes(plan.id)) fail("Choose a paid plan (to move someone to free, use End plan).", 400);
+  if (!Number.isFinite(until) || until <= at || until > at + 3650 * DAY) fail("Pick an end date in the future (at most 10 years).", 400);
+  const user = await first(env, "SELECT * FROM users WHERE id=?1 AND role='user'", [userId]);
+  if (!user) fail("Account not found.", 404);
+  const account = await ensureAccount(env, user, at);
+  await run(env, "UPDATE sub_accounts SET plan_id=?2,status='active',started_at=COALESCE(started_at,?3),paid_until=?4,updated_at=?3 WHERE user_id=?1", [userId, plan.id, at, until]);
+  await applyConnections(env, userId, plan, at);
+  if (plan.features.includes("supplied_channels") && !await first(env, "SELECT id FROM sub_lines WHERE user_id=?1 AND role='customer' AND status='active' LIMIT 1", [userId]))
+    await lineTask(env, userId, "create", plan.id, until, note || "Plan set by owner");
+  await event(env, userId, actor, "plan_changed", { from: account.plan_id, plan: plan.id, until, note: String(note || "").slice(0, 200) });
+  return { plan_id: plan.id, paid_until: until };
+}
+
 /** What this account may use right now. */
 export async function entitlements(env, user) {
   if (!subscriptionsEnabled(env)) return { enabled: false };
@@ -537,6 +554,58 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
     return new Response("\uFEFF" + lines.join("\r\n") + "\r\n", { headers: { "Content-Type": "text/csv; charset=utf-8", "Cache-Control": "private, no-store",
       "Content-Disposition": `attachment; filename="Charming-MediaLab-payments-${new Date().toISOString().slice(0, 10)}.csv"`, "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff" } });
   }
+  // Recent accounts: everyone created in the last N days (who made them, their old end date,
+  // their plan now), as a list or a spreadsheet; then give a tier to the ones the owner picks.
+  if ((path === "/admin/subscription-recent" || path === "/admin/subscription-recent.csv") && method === "GET") {
+    const days = Math.min(3650, Math.max(1, Math.floor(Number(url.searchParams.get("days") || 60))));
+    const list = await rows(env, `SELECT u.id,u.username,u.email,u.created_at,u.expires_at AS old_end,u.status AS account_status,
+        COALESCE(c.username, CASE a.origin WHEN 'referral' THEN 'Family/friend invite' ELSE 'Unknown' END) AS created_by,
+        s.status AS plan_status,p.name AS plan_name,s.paid_until,
+        EXISTS(SELECT 1 FROM bot_members m WHERE m.account_id=u.id) AS on_telegram
+      FROM users u LEFT JOIN admin_user_attribution a ON a.user_id=u.id LEFT JOIN users c ON c.id=a.admin_user_id
+      LEFT JOIN sub_accounts s ON s.user_id=u.id LEFT JOIN sub_plans p ON p.id=s.plan_id
+      WHERE u.role='user' AND u.created_at>=?1 ORDER BY u.created_at DESC LIMIT 2000`, [at - days * DAY]);
+    const out = list.map((r) => ({ id: r.id, username: r.username, email: r.email, created_at: Number(r.created_at), created_by: r.created_by,
+      old_end: r.old_end === null ? null : Number(r.old_end), account_status: r.account_status, on_telegram: Number(r.on_telegram) === 1,
+      plan: { status: r.plan_status || "free", name: r.plan_name || "Breadcrumbs", paid_until: r.paid_until === null || r.paid_until === undefined ? null : Number(r.paid_until) } }));
+    if (path.endsWith(".csv")) {
+      const cellText = (v) => { let t = String(v ?? ""); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+      const day = (t) => (t ? new Date(t * 1000).toISOString().slice(0, 10) : "");
+      const lines = [["Username", "Email", "Created", "Created by", "Old end date", "Plan now", "Plan ends", "On Mr. Charm"].join(",")];
+      for (const r of out) lines.push([r.username, r.email, day(r.created_at), r.created_by, day(r.old_end), r.plan.status === "active" ? r.plan.name : r.plan.status, day(r.plan.paid_until), r.on_telegram ? "yes" : "no"].map(cellText).join(","));
+      return new Response("\uFEFF" + lines.join("\r\n") + "\r\n", { headers: { "Content-Type": "text/csv; charset=utf-8", "Cache-Control": "private, no-store", "Access-Control-Allow-Origin": "*",
+        "Content-Disposition": `attachment; filename="Charming-MediaLab-accounts-last-${days}-days.csv"`, "X-Content-Type-Options": "nosniff" } });
+    }
+    return json({ success: true, days, accounts: out });
+  }
+  // Give a tier to many accounts at once: for N months, until a date, or until their old end date.
+  if (path === "/admin/subscription-bulk" && method === "POST") {
+    const body = await safeJson(request);
+    const ids = Array.isArray(body.user_ids) ? [...new Set(body.user_ids.map(String))].slice(0, 200) : [];
+    if (!ids.length) fail("Tick at least one account.", 400);
+    const mode = ["months", "until", "old_end"].includes(body.mode) ? body.mode : fail("Choose how long.", 400);
+    const results = [];
+    for (const id of ids) {
+      try {
+        const user = await first(env, "SELECT * FROM users WHERE id=?1 AND role='user'", [id]);
+        if (!user) throw Object.assign(new Error("Account not found."), { status: 404 });
+        const note = String(body.note || "Given by owner").slice(0, 200);
+        let result;
+        if (mode === "months") result = await applyTime(env, id, String(body.plan_id || ""), body.months, auth.user.id, note);
+        else {
+          const until = mode === "until" ? Math.floor(Number(body.paid_until)) : Number(user.expires_at || 0);
+          if (mode === "old_end" && !(until > at)) throw Object.assign(new Error("No future end date from before paid plans."), { status: 400 });
+          result = await setPlanUntil(env, id, String(body.plan_id || ""), until, auth.user.id, note);
+        }
+        results.push({ id, username: user.username, ok: true, paid_until: result.paid_until });
+      } catch (e) {
+        if (!e.status || e.status >= 500) throw e;
+        results.push({ id, ok: false, error: e.message });
+      }
+    }
+    await done("plans_given_in_bulk", null, { count: results.filter((r) => r.ok).length, plan: body.plan_id, mode });
+    return json({ success: true, results });
+  }
   if (path === "/admin/subscription-users" && method === "GET") {
     const q = String(url.searchParams.get("q") || "").trim().toLowerCase().slice(0, 60);
     if (q.length < 2) return json({ success: true, users: [] });
@@ -600,16 +669,10 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
     if (match[2] === "change" && method === "POST") {
       const body = await safeJson(request);
       const account = await ensureAccount(env, user, at);
-      const plan = body.plan_id === undefined ? await getPlan(env, account.plan_id) : await getPlan(env, String(body.plan_id));
-      if (!plan || !plan.active || ["free", "legacy"].includes(plan.id)) fail("Choose a paid plan (to move someone to free, use End plan).", 400);
       const until = body.paid_until === undefined ? Number(account.paid_until || 0) : Math.floor(Number(body.paid_until));
-      if (!Number.isFinite(until) || until <= at || until > at + 3650 * DAY) fail("Pick an end date in the future (at most 10 years).", 400);
-      await run(env, "UPDATE sub_accounts SET plan_id=?2,status='active',started_at=COALESCE(started_at,?3),paid_until=?4,updated_at=?3 WHERE user_id=?1", [user.id, plan.id, at, until]);
-      await applyConnections(env, user.id, plan, at);
-      if (plan.features.includes("supplied_channels") && !await first(env, "SELECT id FROM sub_lines WHERE user_id=?1 AND role='customer' AND status='active' LIMIT 1", [user.id]))
-        await lineTask(env, user.id, "create", plan.id, until, "Plan changed by owner");
-      await done("plan_changed", user.id, { from: account.plan_id, plan: plan.id, until, note: String(body.note || "").slice(0, 200) });
-      return json({ success: true, plan_id: plan.id, paid_until: until });
+      const result = await setPlanUntil(env, user.id, body.plan_id === undefined ? account.plan_id : String(body.plan_id), until, auth.user.id, body.note);
+      await audit(env, user.id, auth.user.id, "plan_changed", null);
+      return json({ success: true, ...result });
     }
     if (match[2] === "end" && method === "POST") {
       await ensureAccount(env, user, at);

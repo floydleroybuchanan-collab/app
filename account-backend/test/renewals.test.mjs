@@ -182,3 +182,34 @@ test("every admin sees each account's plan on the Users page; free accounts do n
   const one = (await f.request("/admin/users/" + row.id, { token: staff.token })).body.user;
   assert.equal(one.plan.name, "Breadcrumbs");
 });
+
+test("recent accounts: list the last 60 days with their old end date, then give a tier to the picked ones", async () => {
+  const f = setup();
+  const recent = f.user("recentone", { created_at: NOW() - 10 * DAY, expires_at: NOW() + 50 * DAY });
+  const other = f.user("recenttwo", { created_at: NOW() - 20 * DAY, expires_at: NOW() + 5 * DAY });
+  f.user("oldtimer", { created_at: NOW() - 200 * DAY });
+  const list = (await f.request("/admin/subscription-recent?days=60", { token: f.ownerToken })).body.accounts;
+  assert.deepEqual(list.map((a) => a.username), ["recentone", "recenttwo"]);
+  assert.equal(list[0].old_end, recent.expires_at); assert.equal(list[0].plan.status, "free");
+  const staff = await f.staff("nosy");
+  assert.equal((await f.request("/admin/subscription-recent", { token: staff.token })).status, 403, "owner only");
+
+  // Until the end date they had before paid plans.
+  let r = await f.request("/admin/subscription-bulk", { method: "POST", token: f.ownerToken, body: { user_ids: [recent.id, other.id], plan_id: "tier2", mode: "old_end" } });
+  assert.equal(r.status, 200); assert.ok(r.body.results.every((x) => x.ok));
+  const a = (await f.request("/me/entitlements", { token: f.token("recentone") })).body.entitlements;
+  assert.equal(a.plan.id, "tier2"); assert.equal(a.paid_until, recent.expires_at);
+  // A number of months, added on top.
+  r = await f.request("/admin/subscription-bulk", { method: "POST", token: f.ownerToken, body: { user_ids: [other.id], plan_id: "tier2", mode: "months", months: 3 } });
+  assert.ok(r.body.results[0].ok && r.body.results[0].paid_until > other.expires_at + 80 * DAY);
+  // An unknown account is reported, the rest still go through.
+  r = await f.request("/admin/subscription-bulk", { method: "POST", token: f.ownerToken, body: { user_ids: ["nope", recent.id], plan_id: "tier1", mode: "until", paid_until: NOW() + 30 * DAY } });
+  assert.equal(r.body.results[0].ok, false); assert.equal(r.body.results[1].ok, true);
+  assert.equal((await f.request("/admin/subscription-bulk", { method: "POST", token: f.ownerToken, body: { user_ids: [], plan_id: "tier1", mode: "months", months: 1 } })).status, 400);
+
+  const worker = (await import("../worker.js")).default;
+  const csv = await worker.fetch(new Request("https://t.example/admin/subscription-recent.csv?days=60", { headers: { Authorization: "Bearer " + f.ownerToken } }), f.env);
+  const text = new TextDecoder().decode(await csv.arrayBuffer());
+  assert.match(text, /^Username,Email,Created,Created by,Old end date,Plan now,Plan ends,On Mr\. Charm/);
+  assert.match(text, /recentone,recentone@example\.test,/); assert.doesNotMatch(text, /oldtimer/);
+});

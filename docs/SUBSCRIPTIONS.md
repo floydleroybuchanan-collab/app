@@ -132,7 +132,7 @@ Mr. Charm commands for approvers (private chat): `/orders`, `/approve REF`, `/re
    and keep showing the update notice; nobody is signed out, and channels come back as soon
    as they update. Add the WhatsApp (and Telegram) support link here too.
 4. Set plans, prices, ways to pay and the free-tier line in the panel.
-5. Set `SUBSCRIPTIONS=on`. Every customer account (existing ones too) starts on the free
+5. Set `SUBSCRIPTIONS=on`. (Right after: Plans & Lines → Recent accounts lists everyone created in the last 60 days, with the end date they had before; tick the ones to keep and give them a tier for some months, until a date, or until their old end date. Spreadsheet download included.) Every customer account (existing ones too) starts on the free
    plan; admin accounts keep full access. New customers still join with an invitation from
    Mr. Charm (`OPEN_SIGNUP` stays off), start free, and have no account end date: with paid
    plans on, time running out drops an account to free instead of deleting it.

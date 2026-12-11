@@ -1,7 +1,7 @@
 "use strict";
 // Plans & Lines (owner only): free tier, trial, paid plans, reseller lines,
 // the line to-do list and gift codes. Uses the shared helpers in panel.js.
-let plansTab = "overview", subStatus = "all", plansCache = null;
+let plansTab = "overview", subStatus = "all", plansCache = null, recentDays = 60, recentPicked = new Set();
 const FEATURE_LABELS = {
   supplied_channels: "All Live TV channels (paid)",
   free_channels: "Free-tier channels (your free line)",
@@ -35,7 +35,7 @@ async function loadPlans() {
   const ticket = generation;
   const section = heading("Plans & Lines", "Free tier, 7-day trial, paid plans, reseller lines and gift codes. Owner only.");
   const tabs = el("div", undefined, "bot-tabs");
-  for (const [id, label] of [["overview", "Overview"], ["lines", "Lines"], ["tasks", "To-do"], ["subscriptions", "Subscriptions"], ["plans", "Plans"], ["codes", "Gift codes"], ["money", "Money"]]) {
+  for (const [id, label] of [["overview", "Overview"], ["lines", "Lines"], ["tasks", "To-do"], ["subscriptions", "Subscriptions"], ["plans", "Plans"], ["codes", "Gift codes"], ["recent", "Recent accounts"], ["money", "Money"]]) {
     const b = button(label, async () => { plansTab = id; await loadPlans(); });
     b.setAttribute("aria-current", plansTab === id ? "page" : "false");
     if (plansTab === id) b.classList.add("primary");
@@ -43,7 +43,7 @@ async function loadPlans() {
   }
   section.append(tabs);
   const body = el("div"); section.append(body);
-  const views = { overview: plansOverview, lines: plansLines, tasks: plansTasks, subscriptions: plansSubscriptions, plans: plansEdit, codes: plansCodes, money: plansMoney };
+  const views = { overview: plansOverview, lines: plansLines, tasks: plansTasks, subscriptions: plansSubscriptions, plans: plansEdit, codes: plansCodes, recent: plansRecent, money: plansMoney };
   await views[plansTab](body, ticket);
 }
 
@@ -339,4 +339,62 @@ async function plansMoney(body, ticket) {
   table(body, ["Month", "Taken in", "Refunded or reversed"], Object.entries(months), ([month, m]) => [month, sum(m.paid), sum(m.refunded)]);
   body.append(el("h2", "By month and way of paying"));
   table(body, ["Month", "Paid with", "Payments", "Amount", "Status"], data.rows, (r) => [r.month, r.method, r.count, money(r.cents, r.currency), r.status === "paid" ? "Paid" : r.status]);
+}
+
+/**
+ * Recent accounts: everyone created in the last N days, who made them, the end
+ * date they had before paid plans, and their plan now. Tick the ones to give a
+ * tier, or download the list as a spreadsheet.
+ */
+async function plansRecent(body, ticket) {
+  const data = await api("/admin/subscription-recent?days=" + recentDays); if (ticket !== generation) return;
+  const plans = await plansList(); if (ticket !== generation) return;
+  body.append(el("p", "At launch everyone starts on the free plan. Tick the accounts you want to give a tier to. \"Old end date\" is the date each account had before paid plans.", "muted"));
+  const bar = el("div", undefined, "toolbar");
+  const days = field(bar, "Created in the last (days)", "days", recentDays, "number", { min: 1, max: 3650 });
+  bar.append(button("Show", async () => { recentDays = Math.max(1, Math.min(3650, Number(days.value) || 60)); recentPicked.clear(); await loadPlans(); }),
+    button("Download spreadsheet (CSV)", async () => {
+      const response = await fetch(API + "/admin/subscription-recent.csv?days=" + recentDays, { headers: { Authorization: "Bearer " + token } });
+      if (response.status === 401) clearSession();
+      if (!response.ok) throw new Error("The spreadsheet could not be made. Try again.");
+      const url = URL.createObjectURL(await response.blob()), a = el("a");
+      a.href = url; a.download = "Charming-MediaLab-accounts-last-" + recentDays + "-days.csv"; if (a.click) a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      message("Spreadsheet downloaded.");
+    }));
+  body.append(bar);
+  const count = el("p", "", "muted");
+  const refreshCount = () => { count.textContent = data.accounts.length + " accounts · " + recentPicked.size + " ticked"; };
+  const boxes = [];
+  body.append(count, button("Tick all", () => { for (const a of data.accounts) recentPicked.add(a.id); boxes.forEach((b) => { b.checked = true; }); refreshCount(); }),
+    button("Untick all", () => { recentPicked.clear(); boxes.forEach((b) => { b.checked = false; }); refreshCount(); }),
+    button("Give a tier to the ticked accounts", () => bulkPlanDialog(data.accounts.filter((a) => recentPicked.has(a.id)), plans), "primary"));
+  table(body, ["", "Account", "Created", "Old end date", "Plan now", "Mr. Charm"], data.accounts, (a) => {
+    const box = el("input"); box.type = "checkbox"; box.checked = recentPicked.has(a.id); box.setAttribute("aria-label", "Tick " + a.username);
+    box.addEventListener("change", () => { if (box.checked) recentPicked.add(a.id); else recentPicked.delete(a.id); refreshCount(); });
+    boxes.push(box);
+    return [box, cell(a.username, a.email), cell(date(a.created_at), "by " + a.created_by), a.old_end ? cell(date(a.old_end), remaining(a.old_end)) : "No end date",
+      cell(a.plan.status === "active" ? a.plan.name : STATUS_TEXT[a.plan.status] || a.plan.status, a.plan.paid_until ? "until " + date(a.plan.paid_until) : ""), a.on_telegram ? "Linked" : "Not linked"];
+  });
+  refreshCount();
+}
+
+function bulkPlanDialog(accounts, plans) {
+  if (!accounts.length) throw new Error("Tick at least one account first.");
+  const body = openDialog("Give a tier to " + accounts.length + " account" + (accounts.length === 1 ? "" : "s"), accounts.map((a) => a.username).join(", ").slice(0, 400) + ". Nothing is recorded as paid.");
+  const f = form(body, async () => {
+    const payload = { user_ids: accounts.map((a) => a.id), plan_id: plan.value, mode: mode.value, note: note.value };
+    if (mode.value === "months") payload.months = Number(months.value);
+    if (mode.value === "until") { if (!until.value) throw new Error("Pick the end date."); payload.paid_until = Math.floor(new Date(until.value + "T23:59:00Z").getTime() / 1000); }
+    const result = await api("/admin/subscription-bulk", "POST", payload);
+    const failed = result.results.filter((r) => !r.ok);
+    recentPicked.clear();
+    await saved((result.results.length - failed.length) + " account(s) updated." + (failed.length ? " Not changed: " + failed.map((r) => (accounts.find((a) => a.id === r.id)?.username || r.id) + " (" + r.error + ")").join("; ") : ""));
+  });
+  const plan = select(f, "Tier", "plan_id", planOptions(plans));
+  const mode = select(f, "For how long", "mode", [["months", "A number of months from now (added to any plan they have)"], ["until", "Until a date I pick"], ["old_end", "Until the end date they had before paid plans"]], "months");
+  const months = field(f, "Months", "months", 3, "number", { min: 1, max: 60 });
+  const until = field(f, "End date", "until", "", "date");
+  const note = field(f, "Note (kept in each account's history)", "note", "Kept from before paid plans", "text", { maxLength: 200 });
+  submit(f, "Give tier");
 }

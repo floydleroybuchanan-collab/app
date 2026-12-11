@@ -61,19 +61,21 @@ const RESPONSES = {
   "/admin/subscription-codes": { success: true, codes: [{ code_hash: "a".repeat(64), hint: "ABCD", plan_id: "tier1", months: 3, status: "unused", note: "x", created_at: 1800000000 }] },
   "/admin/subscription-money": { success: true, since: 1790000000, rows: [{ month: "2026-12", method: "Skrill", currency: "USD", status: "paid", count: 2, cents: 7700 }, { month: "2026-12", method: "Revolut", currency: "USD", status: "refunded", count: 1, cents: 2100 }] },
   "/admin/subscriptions/u1/remind": { success: true, delivered: false },
+  "/admin/subscription-recent": { success: true, days: 60, accounts: [{ id: "u1", username: "jake", email: "j@x.test", created_at: 1800000000, created_by: "owner", old_end: 1900000000, account_status: "active", on_telegram: true, plan: { status: "free", name: "Breadcrumbs", paid_until: null } }] },
+  "/admin/subscription-bulk": { success: true, results: [{ id: "u1", username: "jake", ok: true, paid_until: 1900000000 }] },
   "/admin/subscriptions/u1": { success: true, account: { status: "trial" }, entitlements: { plan: { name: "Just Friends" } }, lines: [], payments: [], events: [{ action: "trial_started", created_at: 1800000000 }] },
 };
 
 test("every Plans & Lines tab renders and its buttons open working dialogs", async () => {
   const h = harness(RESPONSES);
   const { context, byId } = h;
-  for (const tab of ["overview", "lines", "tasks", "subscriptions", "plans", "codes", "money"]) {
+  for (const tab of ["overview", "lines", "tasks", "subscriptions", "plans", "codes", "recent", "money"]) {
     vm.runInContext(`plansTab=${JSON.stringify(tab)}`, context);
     await vm.runInContext("loadPlans()", context);
     const text = byId("content").textContent;
     assert.ok(text.includes("Plans & Lines"), tab);
     // Click every button on the page (except tab switches, re-render, deletes and plan endings); each must work.
-    const buttons = byId("content").all().filter((n) => n.tagName === "button" && !["Overview", "Lines", "To-do", "Subscriptions", "Plans", "Gift codes", "Money", "Refresh"].includes(n._text));
+    const buttons = byId("content").all().filter((n) => n.tagName === "button" && !["Overview", "Lines", "To-do", "Subscriptions", "Plans", "Gift codes", "Recent accounts", "Money", "Refresh", "Show", "Give a tier to the ticked accounts"].includes(n._text));
     for (const b of buttons) {
       byId("dialog").open = false;
       for (const fn of b.listeners.click || []) await fn();
@@ -89,6 +91,8 @@ test("every Plans & Lines tab renders and its buttons open working dialogs", asy
   const moneyPage = await text("money");
   assert.match(moneyPage, /By month/); assert.match(moneyPage, /Skrill/); assert.match(moneyPage, /refunded/);
   assert.match(await text("subscriptions"), /App only/);
+  const recent = await text("recent");
+  assert.match(recent, /jake/); assert.match(recent, /by owner/); assert.match(recent, /1 accounts · 0 ticked/);
 });
 
 test("saving a free-tier line sends the right request", async () => {
@@ -159,4 +163,25 @@ test("Payment proofs: every tab renders, thumbnails load, and approving sends th
   for (const fn of forms[0].listeners.submit) await fn({ preventDefault() {} });
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(approved, { confirmed: true, note: "" });
+});
+
+test("Recent accounts: tick, give a tier until the old end date, and it sends the right request", async () => {
+  let sent = null;
+  const h = harness({ ...RESPONSES, "/admin/subscription-recent": { success: true, days: 60, accounts: [{ id: "u1", username: "jake", email: "j@x.test", created_at: 1800000000, created_by: "owner", old_end: 1900000000, account_status: "active", on_telegram: true, plan: { status: "free", name: "Breadcrumbs", paid_until: null } }] },
+    "/admin/subscription-bulk": (o) => { sent = JSON.parse(o.body); return { success: true, results: [{ id: "u1", ok: true, paid_until: 1900000000 }] }; } });
+  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+  vm.runInContext("view = 'plans'; plansTab = 'recent'", h.context);
+  await vm.runInContext("loadPlans()", h.context);
+  const content = h.byId("content").all();
+  const click = async (label) => { for (const fn of content.find((n) => n.tagName === "button" && n._text === label).listeners.click) await fn(); };
+  await click("Tick all");
+  assert.match(h.byId("content").textContent, /1 accounts · 1 ticked/);
+  await click("Give a tier to the ticked accounts");
+  const dialog = h.byId("dialogBody").all();
+  const input = (name) => dialog.find((n) => n.name === name);
+  input("plan_id").value = "tier1"; input("mode").value = "old_end";
+  const formNode = dialog.find((n) => n.tagName === "form");
+  for (const fn of formNode.listeners.submit) await fn({ preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(sent.user_ids, ["u1"]); assert.equal(sent.plan_id, "tier1"); assert.equal(sent.mode, "old_end");
 });
