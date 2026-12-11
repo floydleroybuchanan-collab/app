@@ -377,7 +377,7 @@ export async function paymentUpdate(env, id, update, message, text, callback, pr
     return true;
   }
   // Account buttons pressed in the group: answered privately, never in the group.
-  if (!privateChat && /^(buy|inv|chg|ref|plan|adm):/.test(data)) {
+  if (!privateChat && /^(buy|inv|chg|ref|plan|adm|dsc):/.test(data)) {
     let bot = null; try { bot = (await settings(env)).bot_username; } catch {}
     await say(env, chat, "For your privacy I only show account and payment details in a private chat with me. Tap below, press Start, and ask again.",
       bot ? [[["Open a private chat", "url:https://t.me/" + String(bot).replace(/^@/, "") + "?start=help"]]] : undefined);
@@ -398,13 +398,20 @@ export async function paymentUpdate(env, id, update, message, text, callback, pr
   }
 
   // Customer buttons.
-  if (/^(buy|inv|chg|ref|plan):/.test(data)) {
+  if (/^(buy|inv|chg|ref|plan|dsc):/.test(data)) {
     const user = await linkedUser(env, id);
     if (data === "plan:contact") { await sendContact(env, id); return true; }
     if (!user) { await say(env, id, NOT_LINKED); return true; }
     const parts = data.split(":");
     try {
-      if (data === "plan:me") await showPlan(env, id, user);
+      if (parts[0] === "dsc") {
+        // "Renew with 20% off" from a reminder: remember the code for the next invoice.
+        const code = parts[1].toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 24);
+        await remember(env, id, "pay_discount", { code });
+        await say(env, id, `Code ${code} will be used on your invoice.`);
+        const e = await entitlements(env, user);
+        if (e.status === "active" && e.plan?.id) await chooseMethod(env, id, e.plan.id); else await choosePlan(env, id);
+      } else if (data === "plan:me") await showPlan(env, id, user);
       else if (data === "buy:start") await choosePlan(env, id);
       else if (data === "buy:renew") {
         const e = await entitlements(env, user);

@@ -40,8 +40,19 @@ export type Entitlements = {
   open_invoice?: { reference: string; plan_name: string; expires_at: number } | null;
   /** A payment is waiting to be checked: the app looks more often until it is decided. */
   pending_payment?: boolean;
+  /** The owner's words and discount offer for reminders. */
+  reminder_offer?: ReminderOffer | null;
   checked_at?: number;
 };
+
+export type ReminderOffer = { plan_note: string; trial_note: string; discount: { code: string; percent: number; plans: string[]; ends_at: number } | null };
+function cleanOffer(raw: any): ReminderOffer | null {
+  if (!raw || typeof raw !== "object") return null;
+  const d = raw.discount;
+  const discount = d && /^[A-Z0-9_-]{1,24}$/.test(String(d.code)) && Number.isInteger(d.percent) && d.percent >= 1 && d.percent <= 90
+    ? { code: d.code, percent: d.percent, plans: Array.isArray(d.plans) ? d.plans.filter((p: unknown) => typeof p === "string").map((p: string) => p.slice(0, 40)).slice(0, 10) : [], ends_at: num(d.ends_at) } : null;
+  return { plan_note: String(raw.plan_note || "").slice(0, 400), trial_note: String(raw.trial_note || "").slice(0, 400), discount };
+}
 
 export type LatestPayment = { reference: string; status: "approved" | "rejected" | "reversed"; plan_name: string; months: number; decided_at: number; note: string };
 
@@ -88,6 +99,7 @@ export function sanitizeEntitlements(raw: unknown): Entitlements | null {
     open_invoice: value.open_invoice && /^CM-[A-Z0-9]{4}-[A-Z0-9]{6}$/.test(String(value.open_invoice.reference))
       ? { reference: value.open_invoice.reference, plan_name: String(value.open_invoice.plan_name || "").slice(0, 80), expires_at: num(value.open_invoice.expires_at) } : null,
     pending_payment: value.pending_payment === true,
+    reminder_offer: cleanOffer(value.reminder_offer),
     checked_at: num(value.checked_at, Math.floor(Date.now() / 1000)),
   };
 }
@@ -126,11 +138,14 @@ export function planBadge(value: Entitlements | null, nowSeconds = Math.floor(Da
 }
 
 /** Which reminder is due now: the same moments Mr. Charm uses (7 days, 2 days, last day; trials skip 7). */
-export function renewalStage(value: Entitlements | null, nowSeconds = Math.floor(Date.now() / 1000)): "7d" | "2d" | "1d" | null {
+export function renewalStage(value: Entitlements | null, nowSeconds = Math.floor(Date.now() / 1000)): "7d" | "2d" | "1d" | "t3" | null {
   const due = renewalDue(value, nowSeconds);
   if (!due) return null;
   const left = due.until - nowSeconds;
-  return left <= 86400 ? "1d" : left <= 2 * 86400 ? "2d" : due.trial ? null : "7d";
+  if (left <= 86400) return "1d";
+  // A 7-day trial: day 3 (4 days left), then the last day.
+  if (due.trial) return left <= 4 * 86400 ? "t3" : null;
+  return left <= 2 * 86400 ? "2d" : "7d";
 }
 
 export function canUse(value: Entitlements | null, feature: PlanFeature): boolean {

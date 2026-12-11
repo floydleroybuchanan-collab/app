@@ -9,7 +9,7 @@
 // starts on the free plan. Admin accounts are "legacy" members with every
 // feature until their own account end date.
 
-import { lastReminders, remindNow } from "./reminders.js";
+import { lastReminders, remindNow, reminderOffer } from "./reminders.js";
 import { grantReferralInvites } from "./plan-referrals.js";
 import { pdfResponse, renderTablePdf } from "./report-pdf.js";
 import { publishCommands } from "./bot-payments.js";
@@ -278,6 +278,7 @@ export async function entitlements(env, user) {
     payment_methods: await paymentMethodNames(env),
     latest_payment: await latestPayment(env, user.id, at),
     open_invoice: await first(env, "SELECT reference,plan_name,expires_at FROM sub_orders WHERE user_id=?1 AND status='open' AND expires_at>?2 ORDER BY expires_at LIMIT 1", [user.id, at]).catch(() => null),
+    reminder_offer: await reminderOffer(env).catch(() => null),
     pending_payment: !!(await first(env, "SELECT 1 AS x FROM sub_orders WHERE user_id=?1 AND status='submitted' LIMIT 1", [user.id]).catch(() => null)),
     checked_at: at,
   };
@@ -621,6 +622,22 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
   }
   // Recent accounts: everyone created in the last N days (who made them, their old end date,
   // their plan now), as a list or a spreadsheet; then give a tier to the ones the owner picks.
+  // The owner's words and discount offer added to plan and trial reminders (app popups and Mr. Charm).
+  if (path === "/admin/subscription-reminders" && method === "GET") {
+    const offer = await reminderOffer(env);
+    let saved = {}; try { saved = JSON.parse((await first(env, "SELECT value FROM sub_settings WHERE key='reminder_offer'"))?.value || "{}") || {}; } catch {}
+    const codes = await rows(env, "SELECT code,percent,ends_at FROM sub_discounts WHERE active=1 AND ends_at>?1 ORDER BY created_at DESC LIMIT 100", [at]);
+    return json({ success: true, plan_note: offer.plan_note, trial_note: offer.trial_note, discount_code: saved.discount_code || "", offered: offer.discount, codes });
+  }
+  if (path === "/admin/subscription-reminders" && method === "PUT") {
+    const body = await safeJson(request);
+    const plan_note = String(body.plan_note || "").trim().slice(0, 400), trial_note = String(body.trial_note || "").trim().slice(0, 400);
+    const code = String(body.discount_code || "").trim().toUpperCase();
+    if (code && !await first(env, "SELECT code FROM sub_discounts WHERE code=?1 AND active=1 AND ends_at>?2", [code, at])) fail("Pick a discount code that is on and hasn't ended.");
+    await run(env, "INSERT INTO sub_settings(key,value) VALUES('reminder_offer',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify({ plan_note, trial_note, discount_code: code })]);
+    await done("reminder_offer_saved", null, { discount_code: code });
+    return json({ success: true, offered: (await reminderOffer(env)).discount });
+  }
   // Messages to groups of customers through Mr. Charm (owner).
   if (path.startsWith("/admin/subscription-broadcasts")) {
     const result = await broadcastsAdmin(env, path, method, method === "GET" || path.endsWith("/cancel") ? {} : await safeJson(request), auth.user.id);

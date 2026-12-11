@@ -27,7 +27,7 @@ const money = (cents: number, currency: string) => formatPrice({ price_cents: ce
  */
 export default function PayScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ plan?: string }>();
+  const params = useLocalSearchParams<{ plan?: string; discount?: string }>();
   const { iconRailEntryTag } = useIconRailFocusBoundary();
   const { entitlements: raw, payments } = useAuth();
   const ent = effectiveEntitlements(raw);
@@ -37,7 +37,8 @@ export default function PayScreen() {
   const [planId, setPlanId] = useState<string | null>(null);
   const [order, setOrder] = useState<Order | null>(null);
   const [txn, setTxn] = useState("");
-  const [discountCode, setDiscountCode] = useState("");
+  // A code from a reminder ("Renew with 20% off") arrives already filled in.
+  const [discountCode, setDiscountCode] = useState(() => String(params.discount || "").toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 24));
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   // Picking another way to pay for an invoice that is not paid yet (same reference).

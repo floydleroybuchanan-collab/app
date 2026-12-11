@@ -61,6 +61,7 @@ const RESPONSES = {
   "/admin/subscription-codes": { success: true, codes: [{ code_hash: "a".repeat(64), hint: "ABCD", plan_id: "tier1", months: 3, status: "unused", note: "x", created_at: 1800000000 }] },
   "/admin/subscription-money": { success: true, since: 1790000000, rows: [{ month: "2026-12", method: "Skrill", currency: "USD", status: "paid", count: 2, cents: 7700 }, { month: "2026-12", method: "Revolut", currency: "USD", status: "refunded", count: 1, cents: 2100 }] },
   "/admin/subscriptions/u1/remind": { success: true, delivered: false },
+  "/admin/subscription-reminders": { success: true, plan_note: "Renew this week!", trial_note: "", discount_code: "SPRING20", offered: { code: "SPRING20", percent: 20, plans: [], ends_at: 1900000000 }, codes: [{ code: "SPRING20", percent: 20, ends_at: 1900000000 }] },
   "/admin/subscription-discounts": { success: true, discounts: [{ code: "SPRING20", percent: 20, plan_ids: [], ends_at: 1900000000, uses: 2, max_uses: 50, active: true }] },
   "/admin/subscription-broadcasts": { success: true, segments: { free: "Free plan", paid: "Paid plans" }, buttons: { none: "No button", plans: "See plans" }, counts: { free: 12, paid: 3 }, opted_out: 1,
     broadcasts: [{ id: "00000000-0000-4000-8000-000000000001", segment: "free", text: "Spring offer", button: "plans", created_at: 1800000000, total: 12, sent: 5, failed: 1, status: "sending" }] },
@@ -95,7 +96,7 @@ test("every Plans & Lines tab renders and its buttons open working dialogs", asy
   const moneyPage = await text("money");
   assert.match(moneyPage, /By month/); assert.match(moneyPage, /33 payments · page 1 of 2/); assert.match(moneyPage, /PDF of this page/); assert.match(moneyPage, /PDF of every paid account/); assert.match(moneyPage, /Skrill/); assert.match(moneyPage, /refunded/);
   assert.match(await text("subscriptions"), /App only/);
-  assert.match(await text("discounts"), /SPRING20/); assert.match(await text("messages"), /Free plan \(12\)/); assert.match(await text("messages"), /5 sent · 1 not reachable · of 12 \(sending\)/);
+  assert.match(await text("discounts"), /SPRING20/); assert.match(await text("messages"), /Free plan \(12\)/); assert.match(await text("messages"), /Reminder messages \(automatic\)/); assert.match(await text("messages"), /SPRING20 · 20% off/); assert.match(await text("messages"), /5 sent · 1 not reachable · of 12 \(sending\)/);
   assert.match(await text("plans"), /Add a plan/);
   const recent = await text("recent");
   assert.match(recent, /jake/); assert.match(recent, /by owner/); assert.match(recent, /1 accounts · 0 ticked/);

@@ -8,7 +8,7 @@ import { storage } from "@/src/utils/storage";
 import { fonts, glass, glassFocus } from "@/src/theme";
 
 const SEEN_KEY = "charm_account_notices_seen_v1";
-type Notice = { id: string; kicker: string; title: string; body: string; action: string | null; target: "/pay" | "/upgrade" | null };
+type Notice = { id: string; kicker: string; title: string; body: string; action: string | null; target: string | null };
 
 const dayText = (at: number) => new Date(at * 1000).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
 
@@ -50,10 +50,19 @@ export function AccountNotices() {
       const stage = renewalStage(ent), due = renewalDue(ent);
       if (stage && due) {
         const what = due.trial ? "Your free trial" : ent.status === "legacy" ? "Your membership" : `Your ${ent.plan?.name || ""} plan`.replace("  ", " ");
-        candidates.push({ id: `renew:${due.until}:${stage}`, kicker: stage === "1d" ? "LAST DAY" : "PLAN ENDING SOON",
+        // The owner's own words and discount offer (Plans & Lines → Messages → Reminder messages).
+        const offer = ent.reminder_offer;
+        const note = (due.trial ? offer?.trial_note : offer?.plan_note) || "";
+        const d = offer?.discount;
+        const deal = d ? `Special offer: code ${d.code} takes ${d.percent}% off ${d.plans.length ? d.plans.join(", ") : "any plan"} until ${dayText(d.ends_at)}.` : "";
+        const next = due.trial && stage === "1d"
+          ? "What you can do next: choose a plan to keep everything, or do nothing and move to the free plan (a selection of Live TV, no Video OnDemand). You can upgrade any time."
+          : due.trial ? "Enjoying it? Choose a plan to keep everything after the trial." : "Renew now so there is no break. New time is added on top of what you have left.";
+        candidates.push({ id: `renew:${due.until}:${stage}`, kicker: stage === "1d" ? "LAST DAY" : due.trial ? "FREE TRIAL ENDING SOON" : "PLAN ENDING SOON",
           title: stage === "1d" ? `${what} ends today` : `${what} ends in ${due.daysLeft} days`,
-          body: `It ends on ${dayText(due.until)}. ${due.trial ? "Choose a plan to keep everything." : "Renew now so there is no break. New time is added on top of what you have left."}`,
-          action: due.trial ? "See plans" : "Renew now", target: due.trial ? "/upgrade" : "/pay" });
+          body: [`It ends on ${dayText(due.until)}. ${next}`, note, deal].filter(Boolean).join("\n\n"),
+          action: d ? `${due.trial ? "Choose a plan" : "Renew"} with ${d.percent}% off` : due.trial ? "See plans" : "Renew now",
+          target: d ? `/pay?discount=${encodeURIComponent(d.code)}` : due.trial ? "/upgrade" : "/pay" });
       }
       const next = candidates.find((c) => !list.includes(c.id));
       if (!alive || !next) return;

@@ -492,7 +492,20 @@ async function plansDiscounts(body, ticket) {
 
 /** Messages to groups of customers through Mr. Charm (owner). Sent a few at a time; customers can send /stopoffers. */
 async function plansMessages(body, ticket) {
-  const data = await api("/admin/subscription-broadcasts"); if (ticket !== generation) return;
+  const [data, rem] = await Promise.all([api("/admin/subscription-broadcasts"), api("/admin/subscription-reminders")]); if (ticket !== generation) return;
+  // Automatic reminders: plans 7 days, 2 days and the last day; free trials day 3 and the last day.
+  body.append(el("h2", "Reminder messages (automatic)"), el("p", "Paid plans are reminded 7 days, 2 days and on the last day before they end; 7-day free trials on day 3 and on their last day. Each shows as a popup in the app and a Mr. Charm message. Add your own words and a discount code to offer in them (the code's own plan list decides which tiers it works on).", "help"));
+  const rf = form(body, async () => {
+    const r = await api("/admin/subscription-reminders", "PUT", { plan_note: planNote.value, trial_note: trialNote.value, discount_code: offerCode.value });
+    message(r.offered ? `Saved. Reminders now offer ${r.offered.code} (${r.offered.percent}% off).` : "Saved. Reminders offer no discount.");
+  });
+  const area = (labelText, value, placeholder) => { const l = el("label", labelText), t = el("textarea"); t.rows = 3; t.maxLength = 400; t.value = value || ""; t.placeholder = placeholder; l.append(t); rf.append(l); return t; };
+  const planNote = area("Your message in paid-plan reminders (optional, up to 400 characters)", rem.plan_note, "Thanks for being with us! Renew this week and keep all your channels.");
+  const trialNote = area("Your message in free-trial reminders (optional)", rem.trial_note, "Hope you're enjoying Charming MediaLab! Pick a plan to keep Video OnDemand and every channel.");
+  const offerCode = select(rf, "Discount code to offer in reminders", "discount_code", [["", "No discount"], ...rem.codes.map((c) => [c.code, `${c.code} · ${c.percent}% off · ends ${date(c.ends_at)}`])], rem.discount_code || "");
+  rf.append(el("p", "Make codes in the Discounts tab first. Tip: a shared code with \"Plans it works on\" ticked limits the offer to those tiers; each customer can still use it only once.", "help"));
+  submit(rf, "Save reminder messages");
+  body.append(el("h2", "Send a message now"));
   body.append(el("p", "Send a message through Mr. Charm to a group of customers, for example an upgrade offer to free users or \"renew today\" to plans ending this week. Only customers linked to Mr. Charm get it; " + data.opted_out + " opted out with /stopoffers. At most 3 messages an hour.", "help"));
   const f = form(body, async () => {
     const who = data.segments[segment.value], count = data.counts[segment.value];

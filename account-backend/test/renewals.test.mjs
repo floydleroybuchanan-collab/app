@@ -263,3 +263,36 @@ test("payments 30 per page, a PDF of a page, a PDF of every paid account, and re
   const list = (await f.request("/admin/subscription-recent?days=60&unlimited=1", { token: f.ownerToken })).body.accounts;
   assert.deepEqual(list.map((a) => a.username), ["forever"]);
 });
+
+test("trials are reminded on day 3 and the last day; the owner's message and discount ride along, with a discount button", async () => {
+  const f = setup(); const c = await invited(f, "trialer"); link(f, c.id, "777");
+  await f.request("/admin/payment-methods", { method: "POST", token: f.ownerToken, body: { name: "Cash App", details: "$Charming" } });
+  await f.request("/admin/subscription-discounts", { method: "POST", token: f.ownerToken, body: { code: "STAY15", percent: 15, days: 10, plan_ids: ["tier4", "tier5"] } });
+  assert.equal((await f.request("/admin/subscription-reminders", { method: "PUT", token: f.ownerToken, body: { trial_note: "Loving it? Keep going!", plan_note: "Thanks for staying!", discount_code: "NOPE" } })).status, 400);
+  const saved = await f.request("/admin/subscription-reminders", { method: "PUT", token: f.ownerToken, body: { trial_note: "Loving it? Keep going!", plan_note: "Thanks for staying!", discount_code: "STAY15" } });
+  assert.equal(saved.body.offered.code, "STAY15");
+  setUntil(f, c.id, "trial", NOW() + 5 * DAY);
+  assert.equal(await sendRenewalReminders(f.env), 0, "day 2 of the trial: nothing yet");
+  setUntil(f, c.id, "trial", NOW() + 4 * DAY - 60);
+  assert.equal(await sendRenewalReminders(f.env), 1, "day 3: ending soon");
+  const day3 = f.sent.filter((s) => s.body.chat_id === "777").at(-1);
+  assert.match(day3.body.text, /free trial ends in 4 days/); assert.match(day3.body.text, /Loving it\? Keep going!/);
+  assert.match(day3.body.text, /code STAY15 for 15% off Couch & Chill, We're Dating Now/);
+  assert.equal(day3.body.reply_markup.inline_keyboard[0][0].callback_data, "dsc:STAY15");
+  assert.equal(await sendRenewalReminders(f.env), 0, "once");
+  setUntil(f, c.id, "trial", NOW() + 3600);
+  assert.equal(await sendRenewalReminders(f.env), 1, "the last day");
+  assert.match(f.sent.filter((s) => s.body.chat_id === "777").at(-1).body.text, /What you can do next:[\s\S]*free plan/);
+  // The app gets the same offer.
+  const ent = (await f.request("/me/entitlements", { token: c.token })).body.entitlements;
+  assert.equal(ent.reminder_offer.trial_note, "Loving it? Keep going!"); assert.deepEqual(ent.reminder_offer.discount.plans, ["Couch & Chill", "We're Dating Now"]);
+  // Pressing the discount button in Mr. Charm puts the code on the invoice.
+  const { handleUpdate } = await import("../bot-telegram.js");
+  const { q } = await import("../bot-store.js");
+  const cfg = { enabled: true, group_id: "-100123456789", bot_username: "MrCharmBot", accounts_enabled: true, downloads_enabled: true, reminder_enabled: false, reminder_hours: 6 };
+  await q(f.env, "UPDATE bot_settings SET json=?1", JSON.stringify(cfg)).run();
+  const cash = (await f.request("/admin/payment-methods", { token: f.ownerToken })).body.methods.find((m) => m.active).id;
+  await handleUpdate(f.env, { update_id: 9001, callback_query: { id: "x", data: "dsc:STAY15", from: { id: 777, first_name: "T" }, message: { message_id: 1, chat: { id: 777, type: "private" } } } }, cfg);
+  await handleUpdate(f.env, { update_id: 9002, callback_query: { id: "y", data: "buy:m:tier4:" + cash, from: { id: 777, first_name: "T" }, message: { message_id: 1, chat: { id: 777, type: "private" } } } }, cfg);
+  assert.match(f.sent.filter((s) => s.body.chat_id === 777 || s.body.chat_id === "777").at(-1).body.text, /Amount: \$63\.75 \(discount STAY15, was \$75\.00\)/);
+});

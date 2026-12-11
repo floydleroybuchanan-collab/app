@@ -1,8 +1,9 @@
 // Renewal reminders (only while SUBSCRIPTIONS=on).
 //
 // Mr. Charm messages a customer 7 days and 2 days before their plan ends, and
-// once more on the last day (trials, which are short, get the 2-day and
-// last-day ones). The app shows the same reminders when it opens. Each reminder is sent at
+// once more on the last day. A 7-day free trial is reminded on its day 3 (4 days
+// left) and on its last day. The app shows the same reminders when it opens.
+// The owner can add a short message and a discount code to offer in them. Each reminder is sent at
 // most once per plan end date, so a renewal (which moves the end date) starts
 // fresh and nothing is ever sent twice. The owner can also send one by hand
 // from the admin panel (at most once an hour per customer).
@@ -21,7 +22,30 @@ const rows = async (env, sql, values = []) => ((await stmt(env, sql, values).all
 const run = (env, sql, values = []) => stmt(env, sql, values).run();
 const dayText = (at) => new Date(at * 1000).toISOString().slice(0, 10);
 
-export function reminderText(account, supportLinks = {}) {
+/**
+ * The owner's extra words and discount offer for reminders (Plans & Lines → Messages).
+ * The discount is only offered while the code is on and not ended.
+ */
+export async function reminderOffer(env) {
+  let saved = {};
+  try { saved = JSON.parse((await first(env, "SELECT value FROM sub_settings WHERE key='reminder_offer'"))?.value || "{}") || {}; } catch { saved = {}; }
+  let discount = null;
+  if (saved.discount_code) {
+    const d = await first(env, "SELECT * FROM sub_discounts WHERE code=?1", [saved.discount_code]).catch(() => null);
+    if (d && Number(d.active) && Number(d.ends_at) > now() && !(Number(d.max_uses) && Number(d.uses) >= Number(d.max_uses))) {
+      let ids = []; try { ids = JSON.parse(d.plan_ids || "[]"); } catch {}
+      const names = ids.length ? (await rows(env, `SELECT name FROM sub_plans WHERE id IN (${ids.map((_, i) => "?" + (i + 1)).join(",")}) ORDER BY tier`, ids)).map((p) => p.name) : [];
+      discount = { code: d.code, percent: Number(d.percent), plans: names, ends_at: Number(d.ends_at) };
+    }
+  }
+  return { plan_note: String(saved.plan_note || ""), trial_note: String(saved.trial_note || ""), discount };
+}
+export function offerLine(offer) {
+  const d = offer?.discount;
+  return d ? `Special offer: use code ${d.code} for ${d.percent}% off ${d.plans.length ? d.plans.join(", ") : "any plan"} until ${dayText(d.ends_at)}.` : "";
+}
+
+export function reminderText(account, supportLinks = {}, offer = null) {
   const left = Math.max(1, Math.ceil((Number(account.paid_until) - now()) / DAY));
   const when = `in ${left} day${left === 1 ? "" : "s"} (${dayText(Number(account.paid_until))})`;
   const lastDay = Number(account.paid_until) - now() <= DAY;
@@ -29,11 +53,14 @@ export function reminderText(account, supportLinks = {}) {
     : account.status === "trial" ? `Your free trial ends ${when}.`
     : account.status === "legacy" ? `Your Charming MediaLab membership ends ${when}.`
     : `Your ${account.plan_name || "Charming MediaLab"} plan ends ${when}.`;
-  const how = account.status === "trial"
-    ? "Keep everything by choosing a plan in the app: Settings, then Plans & Upgrade, then Pay for a plan."
+  const trial = account.status === "trial";
+  const how = trial && lastDay
+    ? "What you can do next:\n1. Keep everything: choose a plan (tap below, or in the app: Settings, Plans & Upgrade, Pay for a plan).\n2. Do nothing: you move to the free plan (a selection of Live TV channels, no Video OnDemand) and can upgrade any time."
+    : trial ? "Enjoying it? Keep everything after the trial by choosing a plan: tap below, or in the app: Settings, Plans & Upgrade, Pay for a plan."
     : "Renew in the app so there is no break: Settings, then Plans & Upgrade, then Pay for a plan. New time is added on top of what you have left.";
+  const note = trial ? offer?.trial_note : offer?.plan_note;
   const help = [supportLinks.whatsapp_url ? "WhatsApp: " + supportLinks.whatsapp_url : "", supportLinks.telegram_url ? "Telegram: " + supportLinks.telegram_url : ""].filter(Boolean);
-  return `Hi ${account.username || "there"}!\n\n${intro}\n\n${how}${help.length ? "\n\nQuestions? " + help.join(" · ") : ""}`;
+  return `Hi ${account.username || "there"}!\n\n${intro}\n\n${how}${note ? "\n\n" + note : ""}${offerLine(offer) ? "\n\n" + offerLine(offer) : ""}${help.length ? "\n\nQuestions? " + help.join(" · ") : ""}`;
 }
 
 async function support(env) {
@@ -41,11 +68,13 @@ async function support(env) {
 }
 
 /** Sends to every private chat linked to the account. Returns how many got it. */
-async function deliver(env, userId, text, trial = false) {
+async function deliver(env, userId, text, trial = false, offer = null) {
   if (!env.TELEGRAM_BOT_TOKEN) return 0;
   let sent = 0;
-  // Renew right from the reminder (Mr. Charm makes the invoice).
-  const reply_markup = { inline_keyboard: [[{ text: trial ? "💳 Choose a plan" : "💳 Renew now", callback_data: trial ? "buy:start" : "buy:renew" }], [{ text: "📅 My plan", callback_data: "plan:me" }]] };
+  // Renew right from the reminder (Mr. Charm makes the invoice), with the owner's discount if there is one.
+  const reply_markup = { inline_keyboard: [
+    ...(offer?.discount ? [[{ text: `💳 ${trial ? "Choose a plan" : "Renew"} with ${offer.discount.percent}% off`, callback_data: "dsc:" + offer.discount.code }]] : []),
+    [{ text: trial ? "💳 Choose a plan" : "💳 Renew now", callback_data: trial ? "buy:start" : "buy:renew" }], [{ text: "📅 My plan", callback_data: "plan:me" }]] };
   for (const m of await rows(env, "SELECT telegram_id FROM bot_members WHERE account_id=?1 AND blocked=0 AND dm_started=1", [userId])) {
     try { await telegram(env, "sendMessage", { chat_id: m.telegram_id, text, reply_markup }); sent++; } catch { /* counted as not delivered */ }
   }
@@ -63,19 +92,22 @@ export async function sendRenewalReminders(env, limit = 25) {
   const at = now();
   let count = 0;
   const links = await support(env);
+  const offer = await reminderOffer(env);
   for (const account of await candidates(env, at, limit * 4)) {
     if (count >= limit) break;
     const left = Number(account.paid_until) - at;
-    const kind = left <= DAY ? "1d" : left <= 2 * DAY ? "2d" : account.status === "trial" ? null : "7d";
+    // Plans: 7 days, 2 days, last day. Trials: day 3 (4 days left) and last day.
+    const trial = account.status === "trial";
+    const kind = left <= DAY ? "1d" : trial ? (left <= 4 * DAY ? "t3" : null) : left <= 2 * DAY ? "2d" : "7d";
     if (!kind) continue;
     // Claim first: two runs at once can never both send it.
     const claimed = await run(env, "INSERT OR IGNORE INTO sub_reminders(user_id,until_at,kind,sent_at,delivered) VALUES(?1,?2,?3,?4,0)",
       [account.user_id, account.paid_until, kind, at]);
     if (!Number(claimed?.meta?.changes || 0)) continue;
     // A later reminder replaces earlier ones that never went out.
-    for (const earlier of kind === "1d" ? ["2d", "7d"] : kind === "2d" ? ["7d"] : [])
+    for (const earlier of kind === "1d" ? ["2d", "7d", "t3"] : kind === "2d" ? ["7d"] : [])
       await run(env, "INSERT OR IGNORE INTO sub_reminders(user_id,until_at,kind,sent_at,delivered) VALUES(?1,?2,?3,?4,0)", [account.user_id, account.paid_until, earlier, at]);
-    const delivered = await deliver(env, account.user_id, reminderText(account, links), account.status === "trial");
+    const delivered = await deliver(env, account.user_id, reminderText(account, links, offer), account.status === "trial", offer);
     await run(env, "UPDATE sub_reminders SET delivered=?4 WHERE user_id=?1 AND until_at=?2 AND kind=?3", [account.user_id, account.paid_until, kind, delivered]);
     count++;
   }
@@ -91,7 +123,8 @@ export async function remindNow(env, userId, actor) {
     throw Object.assign(new Error("This account has no plan end date coming up."), { status: 409 });
   const recent = await first(env, "SELECT sent_at FROM sub_reminders WHERE user_id=?1 AND kind LIKE 'manual%' AND sent_at>?2", [userId, at - 3600]);
   if (recent) throw Object.assign(new Error("A reminder was sent to this customer less than an hour ago."), { status: 429 });
-  const delivered = await deliver(env, userId, reminderText(account, await support(env)), account.status === "trial");
+  const offer = await reminderOffer(env);
+  const delivered = await deliver(env, userId, reminderText(account, await support(env), offer), account.status === "trial", offer);
   await run(env, "INSERT INTO sub_reminders(user_id,until_at,kind,sent_at,delivered) VALUES(?1,?2,?3,?4,?5)", [userId, account.paid_until, "manual:" + actor + ":" + at, at, delivered]);
   return { delivered: delivered > 0 };
 }

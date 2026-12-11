@@ -144,7 +144,8 @@ Mr. Charm commands for approvers (private chat): `/orders`, `/approve REF`, `/re
    plans on, time running out drops an account to free instead of deleting it.
 
 ## Reminders and messages, both ways
-- Plan ending: 7 days, 2 days and the last day before (trials: 2 days and the last day).
+- Plan ending: 7 days, 2 days and the last day before. 7-day free trials: day 3 (4 days left) and the last
+  day, the last one listing what to do next (choose a plan, or move to the free plan).
   Mr. Charm sends each once per end date, and the app shows the same reminder once when it
   opens, with a Renew button. Customers who left Telegram still get the in-app one.
 - Payment confirmed / not confirmed / reversed: Mr. Charm message and an in-app popup.
@@ -265,3 +266,9 @@ read from the playlist (`https://dearbulut.github.io/iptv/epg/us.xml.gz`). Edit 
   looks every 2 minutes so the result pops up quickly. (True phone push notifications need a Firebase
   account; Mr. Charm's Telegram messages already arrive instantly.)
 - **Users page:** a Mr. Charm column (Linked / Not linked).
+
+## Reminder messages (Plans & Lines → Messages)
+Add your own words to paid-plan reminders and to free-trial reminders, and pick a discount code to offer
+in them. The app popup and the Mr. Charm reminder show your message and "Special offer: code X takes Y% off
+(tiers) until (date)", with a "Renew with Y% off" / "Choose a plan with Y% off" button that fills the code in.
+Which tiers it works on comes from the code itself (Discounts tab → Plans it works on).
