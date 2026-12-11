@@ -133,6 +133,10 @@ Mr. Charm commands for approvers (private chat): `/orders`, `/approve REF`, `/re
    download page, and tick **Required**. Apps older than that version now get no channels
    and keep showing the update notice; nobody is signed out, and channels come back as soon
    as they update. Add the WhatsApp (and Telegram) support link here too.
+   Choose **Soft** (old apps keep running with no channels; their Video OnDemand still works, because it
+   does not come from the account service) or **Strict** (old customer apps are signed out at their next
+   account check, within about 5 minutes and even mid-show, and cannot sign in until they update; the
+   sign-in screen shows the update message). Admins and the admin panel are never blocked.
 4. Set plans, prices, ways to pay and the free-tier line in the panel.
 5. Set `SUBSCRIPTIONS=on`. (Right after: Plans & Lines → Recent accounts lists everyone created in the last 60 days, with the end date they had before; tick the ones to keep and give them a tier for some months, until a date, or until their old end date. Spreadsheet download included.) Every customer account (existing ones too) starts on the free
    plan; admin accounts keep full access. New customers still join with an invitation from
