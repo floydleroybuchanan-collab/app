@@ -10,6 +10,7 @@ import { Alert, Share, DeviceEventEmitter, Linking, Platform, Pressable, ScrollV
 } from "react-native";
 import { supportReport } from "@/src/core/supportReport";
 import { useAppPolicy } from "@/src/core/useAppPolicy";
+import { DEFAULT_WHATSAPP_URL } from "@/src/core/appPolicy";
 import { TvSettingsTextInput as TextInput } from "@/src/components/TvSettingsTextInput";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -1428,6 +1429,7 @@ function SettingsScreenContent() {
                 <View style={styles.divider} />
                 <Text style={styles.help}>Questions, announcements, and community help:</Text>
                 <Action label="Open Charming MediaLab Telegram" icon="paper-plane-outline" onPress={() => void Linking.openURL(TELEGRAM_COMMUNITY_URL)} />
+                <Action label="Message us on WhatsApp" icon="logo-whatsapp" onPress={() => void Linking.openURL(appPolicy.support.whatsapp_url || DEFAULT_WHATSAPP_URL).catch(() => setBackupStatus("Could not open WhatsApp."))} />
                 <View style={styles.divider} />
                 <Text style={styles.settingLabel}>Privacy Policy</Text>
                 <Text style={styles.help}>Account data. Charming MediaLab keeps the username, email, password hash, account timer, and session records needed to operate your account. Canceling the account, or reaching its expiration time, permanently removes that data. A referring user may retain only an anonymous Invite number, status, and dates—never your username, email, or password.</Text>

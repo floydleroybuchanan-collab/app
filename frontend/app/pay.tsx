@@ -11,6 +11,7 @@ import { useTvRouteEntryFocus } from "@/src/hooks/use-tv-route-entry-focus";
 import { useAuth } from "@/src/auth/AuthContext";
 import { ACCOUNT_API_BASE_URL } from "@/src/auth/accountApi";
 import { useAppPolicy } from "@/src/core/useAppPolicy";
+import { DEFAULT_WHATSAPP_URL } from "@/src/core/appPolicy";
 import { effectiveEntitlements, formatPrice } from "@/src/core/entitlements";
 import { INVOICE_FORMATS, invoiceDownloadUrl, liveOrders, orderStatusText, telegramProofLink, timeLeftText, type Order, type OrdersPayload } from "@/src/core/orders";
 import { fonts, glass, glassFocus, tvColors, ph, phoneUi } from "@/src/theme";
@@ -128,7 +129,7 @@ export default function PayScreen() {
       .catch(() => setMessage("Could not open sharing. Try again."));
   };
   // Direct links to the owner: from the service (WhatsApp from App controls, Telegram falls back to the owner's username).
-  const whatsapp = data?.contact.whatsapp_url || support.whatsapp_url;
+  const whatsapp = data?.contact.whatsapp_url || support.whatsapp_url || DEFAULT_WHATSAPP_URL;
   const telegramLink = data?.contact.telegram_url || support.telegram_url;
   const openLink = (url: string, name: string) => { if (url) void Linking.openURL(url).catch(() => setMessage(`Could not open ${name}.`)); };
 

@@ -53,6 +53,8 @@ export function updateRequiredText(policy){
  * App controls. With no Telegram link set, the owner's own Telegram username
  * (saved under Admins → Telegram) is used.
  */
+/** Charming Media's WhatsApp Business chat link (public); App controls can replace it. */
+export const DEFAULT_WHATSAPP_URL='https://wa.me/message/STCRVBTJ5BA6E1';
 export async function contactLinks(env){
  let support={};
  try{support=(await appControls(env)).support||{};}catch{}
@@ -63,7 +65,7 @@ export async function contactLinks(env){
    if(row?.username&&/^[A-Za-z0-9_]{1,32}$/.test(row.username))telegram='https://t.me/'+row.username;
   }catch{}
  }
- return {whatsapp_url:support.whatsapp_url||'',telegram_url:telegram};
+ return {whatsapp_url:support.whatsapp_url||DEFAULT_WHATSAPP_URL,telegram_url:telegram};
 }
 export async function appControls(env) {
  const row=await env.DB.prepare('SELECT json,revision FROM app_controls WHERE id=1').first();

@@ -1,3 +1,6 @@
+/** Charming Media's WhatsApp Business chat link; the owner can replace it in App controls. */
+export const DEFAULT_WHATSAPP_URL = "https://wa.me/message/STCRVBTJ5BA6E1";
+
 export type AppPolicy = { multiview_max: number; provider_limits: Record<string,number>; update: { version_code:number; message:string; url:string; required:boolean }; support: { whatsapp_url:string; telegram_url:string } };
 const DEFAULT: AppPolicy = {multiview_max:4,provider_limits:{},update:{version_code:0,message:"",url:"",required:false},support:{whatsapp_url:"",telegram_url:""}};
 /** A support link the owner set: HTTPS on WhatsApp's or Telegram's own address only. */

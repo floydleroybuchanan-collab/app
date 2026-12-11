@@ -221,7 +221,7 @@ accept FRIEND- codes (no Telegram approval) once that is done.
   instructions, switched off. Add what customers pay to (Bitcoin address, Paysend recipient details,
   $Cashtag), then tick "Customers can choose this". A way to pay cannot be switched on without details.
 - Every invoice (app screen and the PDF/PNG/... copies) shows "Message us directly" with WhatsApp and
-  Telegram. WhatsApp comes from App controls → WhatsApp link; Telegram comes from App controls or, if
+  Telegram. WhatsApp comes from App controls → WhatsApp link (default: Charming Media's WhatsApp Business link https://wa.me/message/STCRVBTJ5BA6E1); Telegram comes from App controls or, if
   empty, the owner's Telegram username saved under Admins → Telegram.
 
 ## Required updates from 2.8 on (new app)

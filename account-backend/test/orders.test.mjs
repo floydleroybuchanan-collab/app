@@ -251,3 +251,12 @@ test("Bitcoin, Paysend and Cash App are ready but off until their details are ad
   assert.match(txt, /QUESTIONS\? MESSAGE US DIRECTLY/); assert.match(txt, /WhatsApp: wa\.me\/message\/EXAMPLE123/); assert.match(txt, /Telegram: t\.me\/CharmOwner/);
   assert.match(txt, /bc1qexampleaddress/); assert.match(txt, /Bitcoin on the Bitcoin network/);
 });
+
+test("with no WhatsApp link set, invoices use Charming Media's WhatsApp Business link", async () => {
+  const f = setup(); const m = await method(f); const c = await customer(f);
+  const start = (await f.request("/orders", { token: c.token })).body;
+  assert.equal(start.contact.whatsapp_url, "https://wa.me/message/STCRVBTJ5BA6E1");
+  const o = (await f.request("/orders", { method: "POST", token: c.token, body: { plan_id: "tier1", method_id: m } })).body.order;
+  const txt = await (await (await import("../worker.js")).default.fetch(new Request("https://t.example" + o.download_path + ".txt"), f.env)).text();
+  assert.match(txt, /WhatsApp: wa\.me\/message\/STCRVBTJ5BA6E1/);
+});
