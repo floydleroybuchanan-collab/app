@@ -175,8 +175,7 @@ Customers can switch the payment method on an unpaid invoice (same reference).
 - The app reloads its channel list as soon as an account's supplied channels change.
 - Admin invite budgets: free-plan accounts do not count toward an admin's open-account limit
   (with plans on, accounts never get an end date, so they would otherwise count forever).
-- Family-and-friend (referral) invites are off: they need timed accounts. Friends get their own
-  invitation from Mr. Charm.
+- Family & Friend invites come with plans (see below); the older 6-month referral system is off.
 - Paying during a trial or an active plan adds the new time after the current end.
 - Buying a different tier while a plan is running moves the whole remaining time to the new
   tier (an upgrade is generous, a downgrade costs the customer). Use Change plan or end date
@@ -189,3 +188,26 @@ Customers can switch the payment method on an unpaid invoice (same reference).
   → Update notice → Required.
 - The release build also checks the VOD catalog (needs the TMDB key in GitHub) and the upgrade
   identity; both run only in GitHub Actions.
+
+## Family & Friend invites (paid plans)
+- Buying a 12-month plan (Couch & Chill) gives 1 invite; a 2-year plan (We're Dating Now) gives 2.
+  Lower tiers give none. Set per plan in the panel plan editor (invites per purchase, days per invite).
+- Each invite gives a friend 60 days (12-month) or 120 days (2-year) of the friend plan
+  (`REFERRAL_PLAN`, default tier1 Just Friends). Then the friend is on the free plan unless they buy one.
+- Only real purchases earn invites (approved invoice, provider payment, gift code of the full plan
+  length), not time the owner gives by hand. A reversed payment takes back its unused invites.
+- Used invites come back only with the next 12-month or 2-year purchase. Unused invites end with the
+  plan time that earned them. A code nobody uses within 7 days returns to the customer.
+- Friends register with the FRIEND-XXXXX-XXXXX code in the app's Invitation code field. Their account
+  counts under the same admin as the customer who invited them.
+
+## IMPORTANT: the live account server is a different codebase
+The live charmiptv-account-api Worker is built from `production/account-worker.mjs` (plus hybrid.mjs,
+client.mjs, feed-status.mjs), which is not in this repository. It has features this branch's
+`account-backend` does not: login security challenges (/auth/challenges, /auth/registration-policy,
+/me/security), announcements, AI approvals, /me/password, community and group tools, server status,
+website sends and more. Backups: CharmingMediaLabNEWLOOK/Cloudflare-Backup (newest 2026-11-29).
+**Do not deploy this branch's account-backend as it is** — it would remove those features. The paid-plans
+code (subscriptions, orders, invoices, reminders, referrals, bot payments) must first be moved into the
+live code, from a fresh download of the live Worker. The live /auth/registration-policy must also
+accept FRIEND- codes (no Telegram approval) once that is done.

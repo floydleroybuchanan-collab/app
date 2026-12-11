@@ -1,6 +1,7 @@
 import { DAY, policyError, referralAccess } from "./admin-policy.js";
 import { syncReferralSlots } from "./referral-service.js";
 import { openAccountSql, startInvitedAccount } from "./subscriptions.js";
+import { findPlanReferral, redeemPlanReferral } from "./plan-referrals.js";
 
 // Registration, the one-use claim, attribution and slot consumption commit
 // together. Every permission/expiry predicate is checked inside the transaction.
@@ -15,6 +16,12 @@ export async function registerInvitedAccount(request, env, helpers) {
   if (!/^[a-z0-9._-]{3,32}$/.test(username) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
     throw policyError("Enter a valid username and email.", 400);
   if (password.length < 8 || password.length > 256) throw policyError("Use a password of 8–256 characters.", 400);
+  // A Family & Friend code from a 12-month or 2-year plan (paid plans on).
+  const friend = await findPlanReferral(env, code);
+  if (friend) {
+    if (friend.error) throw policyError(friend.error, friend.status);
+    return registerFriend(env, helpers, friend.referral, { username, email, password });
+  }
   const adminInvite = await env.DB.prepare("SELECT * FROM invites WHERE invite_code=?1").bind(code).first();
   const referral = adminInvite ? null : await env.DB.prepare("SELECT * FROM referral_invites WHERE invite_code=?1").bind(code).first();
   const invitation = adminInvite || referral;
@@ -86,5 +93,31 @@ export async function registerInvitedAccount(request, env, helpers) {
   const user = await env.DB.prepare("SELECT * FROM users WHERE id=?1").bind(id).first();
   const issued = await issueSession(env, user, now);
   await audit(env, id, null, "account_registered", null);
+  return json({ success: true, token: issued.token, session_expires_at: issued.expiresAt, user: publicUser(user) }, 201);
+}
+
+/** A friend joins with a plan invite: a new account with the invite's days, then the free plan. */
+async function registerFriend(env, helpers, referral, { username, email, password }) {
+  const { json, hashPassword, issueSession, publicUser, audit } = helpers;
+  const id = crypto.randomUUID(), now = Math.floor(Date.now() / 1000), hash = await hashPassword(password);
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,expires_at) VALUES(?1,?2,?3,?4,'user','active',1,?5,?5,NULL)`).bind(id, username, email, hash, now),
+      // The friend counts under the same admin as the customer who invited them.
+      env.DB.prepare(`INSERT INTO admin_user_attribution(user_id,admin_user_id,origin,created_at)
+        SELECT ?1,a.admin_user_id,'referral',?2 FROM admin_user_attribution a WHERE a.user_id=?3`).bind(id, now, referral.owner_user_id),
+    ]);
+  } catch (error) {
+    if (/UNIQUE constraint failed: users\.(username|email)/i.test(String(error.message))) throw policyError("That username or email is already registered.", 409);
+    throw error;
+  }
+  await startInvitedAccount(env, id);
+  if (!await redeemPlanReferral(env, referral, id)) {
+    // Someone used the code a moment earlier: the account stays, on the free plan.
+    await audit(env, id, null, "friend_code_raced", null);
+  }
+  const user = await env.DB.prepare("SELECT * FROM users WHERE id=?1").bind(id).first();
+  const issued = await issueSession(env, user, now);
+  await audit(env, id, null, "account_registered_friend", null);
   return json({ success: true, token: issued.token, session_expires_at: issued.expiresAt, user: publicUser(user) }, 201);
 }

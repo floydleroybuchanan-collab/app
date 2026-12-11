@@ -18,6 +18,7 @@ import { applyTime, entitlements, getPlan, publicPlans, recordPayment, removeTim
 import { telegram } from "./bot-telegram.js";
 import { settings } from "./bot-store.js";
 import { FORMATS, invoiceModel, renderInvoice } from "./invoice-docs.js";
+import { grantReferralInvites, revokeReferralInvites } from "./plan-referrals.js";
 
 const HOUR = 3600, DAY = 86400;
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O or 1/I mix-ups
@@ -251,6 +252,8 @@ export async function approveOrder(env, reference, actor, body = {}) {
   }
   await recordPayment(env, { provider: "manual:" + order.method_id, provider_ref: order.reference, user_id: order.user_id, plan_id: order.plan_id,
     amount_cents: order.amount_cents, currency: order.currency, status: "paid" });
+  // 12-month and 2-year plans earn Family & Friend invites.
+  await grantReferralInvites(env, order.user_id, order.plan_id, order.months, order.reference, result.paid_until);
   await event(env, order.user_id, actor, "order_approved", { reference: order.reference, note });
   const fresh = await first(env, "SELECT * FROM sub_orders WHERE id=?1", [order.id]);
   await tellCustomer(env, fresh, `Your payment for ${fresh.plan_name} (${fresh.reference}) was confirmed. Your plan is active until ${new Date(result.paid_until * 1000).toISOString().slice(0, 10)}. Enjoy!`);
@@ -285,6 +288,7 @@ export async function reverseOrder(env, reference, actor, body = {}) {
   const claimed = await run(env, "UPDATE sub_orders SET status='reversed',decision_note=?3,decided_by=?2 WHERE id=?1 AND status='approved'", [order.id, actor, reason]);
   if (!changed(claimed)) fail("Only an approved payment can be reversed.", 409, "order_closed");
   const result = await removeTime(env, order.user_id, order.months, actor, "Payment " + order.reference + " reversed");
+  await revokeReferralInvites(env, order.reference);
   await run(env, "UPDATE sub_payments SET status='refunded' WHERE provider_ref=?1", [order.reference]);
   await event(env, order.user_id, actor, "order_reversed", { reference: order.reference, reason, ...result });
   return { order: publicOrder(await first(env, "SELECT * FROM sub_orders WHERE id=?1", [order.id])), ...result };

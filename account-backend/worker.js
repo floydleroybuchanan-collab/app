@@ -6,6 +6,7 @@ import { buildReferralSummary, createReferralInvitation, deleteReferralHistory, 
 import { invoiceDownload, ordersRoute, sweepOrders } from "./orders.js";
 import { accountTimeEnded } from "./subscriptions.js";
 import { sendRenewalReminders } from "./reminders.js";
+import { createPlanReferral, hidePlanReferral, planReferralSummary } from "./plan-referrals.js";
 import { entitlements, openSignup, redeemCode, startTrial, subscriptionSources, subscriptionsEnabled, sweepSubscriptions } from "./subscriptions.js";
 const DAY = 86400;
 const SESSION_DAYS = 30;
@@ -100,6 +101,23 @@ export default {
         return json({ success: true, message: "Account and personal data permanently deleted." });
       }
 
+      // Paid plans on: Family & Friend invites come from 12-month and 2-year plans (plan-referrals.js).
+      if (path.startsWith("/referrals") && subscriptionsEnabled(env)) {
+        const auth = await requireUser(request, env);
+        if (!auth.ok) return auth.response;
+        const hideMatch = path.match(/^\/referrals\/invites\/([0-9a-f-]{36})$/);
+        if (path === "/referrals" && request.method === "GET") return json({ success: true, referral: await planReferralSummary(env, auth.user) });
+        if (path === "/referrals/invites" && request.method === "POST") {
+          const invitation = await createPlanReferral(env, auth.user);
+          await audit(env, auth.user.id, auth.user.id, "referral_invite_created", null);
+          return json({ success: true, invitation, referral: await planReferralSummary(env, auth.user) }, 201);
+        }
+        if (hideMatch && request.method === "DELETE") {
+          await hidePlanReferral(env, auth.user, hideMatch[1]);
+          return json({ success: true, referral: await planReferralSummary(env, auth.user) });
+        }
+        return json({ success: false, error: "Route not found." }, 404);
+      }
       if (path === "/referrals" && request.method === "GET") {
         const auth = await requireUser(request, env);
         if (!auth.ok) return auth.response;

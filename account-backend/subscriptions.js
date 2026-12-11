@@ -10,6 +10,7 @@
 // feature until their own account end date.
 
 import { lastReminders, remindNow } from "./reminders.js";
+import { grantReferralInvites } from "./plan-referrals.js";
 
 const DAY = 86400;
 // supplied_channels: the paid channels (own line or shared sources).
@@ -54,6 +55,7 @@ function parsePlan(row) {
     id: row.id, name: row.name, tier: Number(row.tier), months: Number(row.months),
     price_cents: Number(row.price_cents), currency: row.currency, connections: Number(row.connections),
     profiles: Number(row.profiles), features, public: Number(row.public) === 1, active: Number(row.active) === 1,
+    referral_invites: Number(row.referral_invites || 0), referral_days: Number(row.referral_days || 0),
   };
 }
 export async function getPlan(env, id) { return parsePlan(await first(env, "SELECT * FROM sub_plans WHERE id=?1", [id])); }
@@ -333,7 +335,8 @@ export async function redeemCode(env, user, body) {
   const claimed = await run(env, "UPDATE sub_codes SET status='used',used_by=?2,used_at=?3 WHERE code_hash=?1 AND status='unused'", [row.code_hash, user.id, at]);
   if (!Number(claimed?.meta?.changes || 0)) fail("This code was already used.", 409, "bad_code");
   await recordPayment(env, { provider: "code", provider_ref: row.code_hash, user_id: user.id, plan_id: row.plan_id, amount_cents: 0, currency: "USD", status: "paid" });
-  await applyTime(env, user.id, row.plan_id, row.months, user.id, "Gift code " + row.hint);
+  const added = await applyTime(env, user.id, row.plan_id, row.months, user.id, "Gift code " + row.hint);
+  await grantReferralInvites(env, user.id, row.plan_id, row.months, "code:" + row.code_hash, added.paid_until);
   return entitlements(env, await first(env, "SELECT * FROM users WHERE id=?1", [user.id]));
 }
 
@@ -355,7 +358,9 @@ export async function completePayment(env, payment) {
   if (!fresh) return { duplicate: true };
   const plan = await getPlan(env, payment.plan_id);
   if (!plan) fail("Unknown plan.", 400);
-  return applyTime(env, payment.user_id, plan.id, plan.months, payment.provider, `Payment ${payment.provider}`);
+  const added = await applyTime(env, payment.user_id, plan.id, plan.months, payment.provider, `Payment ${payment.provider}`);
+  await grantReferralInvites(env, payment.user_id, plan.id, plan.months, payment.provider + ":" + payment.provider_ref, added.paid_until);
+  return added;
 }
 
 /* ---------------- Lines: encrypted reseller logins ---------------- */
@@ -468,20 +473,23 @@ export async function openSignup(request, env, helpers) {
 
 /* ---------------- Owner tools ---------------- */
 
-const PLAN_FIELDS = ["name", "months", "price_cents", "currency", "connections", "profiles", "features", "public", "active"];
+const PLAN_FIELDS = ["name", "months", "price_cents", "currency", "connections", "profiles", "features", "public", "active", "referral_invites", "referral_days"];
 
 function checkPlanEdit(body, existing) {
   for (const key of Object.keys(body)) if (!PLAN_FIELDS.includes(key)) fail(`Unsupported field: ${key}`);
   const next = { ...existing, ...body };
   const name = String(next.name || "").trim();
   if (!name || name.length > 40) fail("Plan names need 1–40 characters.");
-  const ints = { months: [0, 60], price_cents: [0, 10_000_000], connections: [1, 10], profiles: [1, 5] };
+  const ints = { months: [0, 60], price_cents: [0, 10_000_000], connections: [1, 10], profiles: [1, 5], referral_invites: [0, 10], referral_days: [0, 365] };
   for (const [key, [min, max]] of Object.entries(ints)) if (!Number.isInteger(next[key]) || next[key] < min || next[key] > max) fail(`${key} must be ${min}–${max}.`);
   if (!/^[A-Z]{3}$/.test(String(next.currency))) fail("Currency must be a 3-letter code such as USD.");
   if (!Array.isArray(next.features) || next.features.some((f) => !FEATURES.includes(f))) fail(`Features must be from: ${FEATURES.join(", ")}.`);
   if (existing.id === "free" && (next.months !== 0 || next.price_cents !== 0)) fail("The free tier has no price or length.");
+  if (["free", "legacy"].includes(existing.id) && next.referral_invites) fail("Only paid plans can earn Family & Friend invites.");
+  if (next.referral_invites && !next.referral_days) fail("Set how many days each Family & Friend invite gives.");
   return { name, months: next.months, price_cents: next.price_cents, currency: next.currency, connections: next.connections, profiles: next.profiles,
-    features: Array.from(new Set(next.features)), public: next.public ? 1 : 0, active: next.active ? 1 : 0 };
+    features: Array.from(new Set(next.features)), public: next.public ? 1 : 0, active: next.active ? 1 : 0,
+    referral_invites: next.referral_invites, referral_days: next.referral_days };
 }
 
 function codeText() {
@@ -634,8 +642,8 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
     const existing = await getPlan(env, match[1]);
     if (!existing) fail("Plan not found.", 404);
     const next = checkPlanEdit(await safeJson(request), existing);
-    await run(env, `UPDATE sub_plans SET name=?2,months=?3,price_cents=?4,currency=?5,connections=?6,profiles=?7,features=?8,public=?9,active=?10,updated_at=?11 WHERE id=?1`,
-      [existing.id, next.name, next.months, next.price_cents, next.currency, next.connections, next.profiles, JSON.stringify(next.features), next.public, next.active, at]);
+    await run(env, `UPDATE sub_plans SET name=?2,months=?3,price_cents=?4,currency=?5,connections=?6,profiles=?7,features=?8,public=?9,active=?10,updated_at=?11,referral_invites=?12,referral_days=?13 WHERE id=?1`,
+      [existing.id, next.name, next.months, next.price_cents, next.currency, next.connections, next.profiles, JSON.stringify(next.features), next.public, next.active, at, next.referral_invites, next.referral_days]);
     await done("subscription_plan_updated", null, { plan: existing.id });
     return json({ success: true, plan: await getPlan(env, existing.id) });
   }

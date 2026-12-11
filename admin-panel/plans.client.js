@@ -253,6 +253,7 @@ function editPlanDialog(p) {
     await api(`/admin/subscription-plans/${p.id}`, "PUT", {
       name: name.value, months: Number(months.value), price_cents: Math.round(Number(price.value) * 100), currency: currency.value.toUpperCase(),
       connections: Number(devices.value), profiles: Number(profiles.value), features, public: shown.checked, active: active.checked,
+      referral_invites: Number(invites.value || 0), referral_days: Number(inviteDays.value || 0),
     });
     plansCache = null;
     await saved("Plan saved.");
@@ -264,6 +265,9 @@ function editPlanDialog(p) {
   const currency = field(grid, "Currency", "currency", p.currency, "text", { maxLength: 3 });
   const devices = field(grid, "Devices at once", "connections", p.connections, "number", { min: 1, max: 10 });
   const profiles = field(grid, "Profiles", "profiles", p.profiles, "number", { min: 1, max: 5 });
+  const invites = field(grid, "Family & Friend invites per purchase (0 = none)", "referral_invites", p.referral_invites || 0, "number", { min: 0, max: 10 });
+  const inviteDays = field(grid, "Days each invite gives a friend", "referral_days", p.referral_days || 0, "number", { min: 0, max: 365 });
+  if (["free", "legacy"].includes(p.id)) { invites.disabled = true; inviteDays.disabled = true; }
   if (p.id === "free") { months.disabled = true; price.disabled = true; }
   f.append(el("h3", "Includes"));
   const boxes = {};
