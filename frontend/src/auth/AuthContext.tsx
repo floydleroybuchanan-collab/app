@@ -26,7 +26,7 @@ import {
   type ReferralSummary,
   setAccountAppVersion,
 } from "@/src/auth/accountApi";
-import { clearManagedContentAccess, configureManagedContentAccess } from "@/src/auth/managedContentAccess";
+import { clearManagedContentAccess, configureManagedContentAccess, managedContentSources } from "@/src/auth/managedContentAccess";
 import { storage } from "@/src/utils/storage";
 import { forgetRememberedLogin, saveRememberedLogin } from "./rememberedLogin";
 import { sanitizeEntitlements, setEntitlements, UNRESTRICTED, type Entitlements } from "@/src/core/entitlements";
@@ -57,6 +57,30 @@ function pendingNotice(content: AccountApiResult): string {
 }
 
 type ContentOutcome = "ok" | "update" | "locked" | "pending" | "revoked" | "unavailable";
+
+/**
+ * When the supplied channels change (a plan ended, an upgrade, a trial), the
+ * channel list must be reloaded, or channels the account no longer has stay
+ * watchable until the next scheduled refresh. Only a scrambled fingerprint of
+ * the sources is kept on the device, never the addresses or logins.
+ */
+const SOURCES_SIGNATURE_KEY = "charm_managed_sources_sig_v1";
+function sourcesSignature(): string {
+  const text = managedContentSources().map((s) => `${s.id}|${s.playlist_url}|${s.epg_url}`).join("\n");
+  if (!text) return "none";
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 0x01000193) >>> 0; }
+  return hash.toString(16);
+}
+async function reloadIfSourcesChanged(force = false): Promise<void> {
+  const signature = sourcesSignature();
+  const last = await storage.getItem<string>(SOURCES_SIGNATURE_KEY, "");
+  if (!force && last === signature) return;
+  await storage.setItem(SOURCES_SIGNATURE_KEY, signature);
+  // The first time ever, the normal start-up load already uses these sources.
+  if (!force && !last) return;
+  try { await reloadPlaylistCatalog(); } catch { /* the regular refresh picks the channels up */ }
+}
 
 /**
  * What a /content/access answer means. A plan without supplied channels
@@ -202,6 +226,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(result.data.user);
     setNotice(sourceNotice);
     setStatus("signed_in");
+    void reloadIfSourcesChanged();
     void loadEntitlements(token);
   }, [clearLocalSession, loadEntitlements]);
 
@@ -334,7 +359,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const outcome = contentOutcome(content);
     if (outcome === "locked" || outcome === "pending") clearManagedContentAccess();
     setNotice(outcome === "pending" ? pendingNotice(content) : outcome === "update" ? UPDATE_NOTICE : null);
-    try { await reloadPlaylistCatalog(); } catch { /* the regular refresh picks the channels up */ }
+    await reloadIfSourcesChanged(true);
   }, []);
 
   const startTrial = useCallback(async () => {

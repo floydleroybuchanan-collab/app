@@ -326,10 +326,20 @@ async function approverIds(env) {
   return (await rows(env, `SELECT p.user_id FROM admin_profiles p JOIN users u ON u.id=p.user_id LEFT JOIN admin_owner o ON o.user_id=p.user_id
     WHERE u.role='admin' AND p.enabled=1 AND (o.user_id IS NOT NULL OR p.can_approve_payments=1)`)).map((r) => r.user_id);
 }
+/**
+ * Owner and admin accounts are linked to Telegram in two ways: a Mr. Charm
+ * member record (bot_members.account_id), or the Telegram contact saved in the
+ * admin panel (Admins → Telegram). Either one counts.
+ */
+const STAFF_TELEGRAM = `SELECT account_id AS user_id,telegram_id FROM bot_members WHERE account_id IS NOT NULL AND blocked=0
+  UNION SELECT user_id,telegram_id FROM account_telegram_contacts WHERE telegram_id IS NOT NULL`;
+
 /** The account linked to a Telegram user, if that account may approve payments. */
 export async function approverForTelegram(env, telegramId) {
-  const row = await first(env, `SELECT u.id,u.username,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS is_owner FROM bot_members m JOIN users u ON u.id=m.account_id JOIN admin_profiles p ON p.user_id=u.id
-    LEFT JOIN admin_owner o ON o.user_id=u.id WHERE m.telegram_id=?1 AND m.blocked=0 AND u.role='admin' AND p.enabled=1 AND (o.user_id IS NOT NULL OR p.can_approve_payments=1)`, [String(telegramId)]);
+  const row = await first(env, `SELECT u.id,u.username,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS is_owner FROM (${STAFF_TELEGRAM}) t JOIN users u ON u.id=t.user_id
+    JOIN admin_profiles p ON p.user_id=u.id LEFT JOIN admin_owner o ON o.user_id=u.id
+    WHERE t.telegram_id=?1 AND u.role='admin' AND p.enabled=1 AND (o.user_id IS NOT NULL OR p.can_approve_payments=1)
+      AND NOT EXISTS(SELECT 1 FROM bot_members b WHERE b.telegram_id=t.telegram_id AND b.blocked=1)`, [String(telegramId)]);
   return row || null;
 }
 
@@ -357,8 +367,11 @@ export async function alertStaff(env, order, kind, fileId) {
     const markup = kind === "decided" ? undefined : { inline_keyboard: [[{ text: "Approve", callback_data: "pay:ok:" + order.reference }, { text: "Reject", callback_data: "pay:no:" + order.reference }]] };
     if (env.TELEGRAM_BOT_TOKEN) {
       const ids = await approverIds(env);
-      const chats = ids.length ? await rows(env, `SELECT m.telegram_id,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS is_owner FROM bot_members m LEFT JOIN admin_owner o ON o.user_id=m.account_id
-        WHERE m.blocked=0 AND m.dm_started=1 AND m.account_id IN (${ids.map((_, i) => "?" + (i + 1)).join(",")})`, ids) : [];
+      // Every Telegram identity of the owner and approving admins (member link or panel contact).
+      // Mr. Charm can only message people who opened a chat with it; others fail quietly.
+      const chats = ids.length ? await rows(env, `SELECT DISTINCT t.telegram_id,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS is_owner FROM (${STAFF_TELEGRAM}) t
+        LEFT JOIN admin_owner o ON o.user_id=t.user_id WHERE t.user_id IN (${ids.map((_, i) => "?" + (i + 1)).join(",")})
+          AND NOT EXISTS(SELECT 1 FROM bot_members b WHERE b.telegram_id=t.telegram_id AND (b.blocked=1 OR b.dm_started=0))`, ids) : [];
       const targets = new Map(chats.map((c) => [c.telegram_id, Number(c.is_owner) === 1]));
       if (env.PAYMENT_ALERT_CHAT_ID && !targets.has(String(env.PAYMENT_ALERT_CHAT_ID))) targets.set(String(env.PAYMENT_ALERT_CHAT_ID), false);
       for (const [chat, owner] of targets) {

@@ -101,3 +101,25 @@ test("with paid plans off Mr. Charm behaves as before", async () => {
   assert.match(f.texts("4242").at(-1), /what I can help you with/);
   assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM sub_order_proofs").get().n, 0);
 });
+
+test("My Account in Mr. Charm shows the plan and its end date when paid plans are on", async () => {
+  const f = await setup();
+  f.db.prepare("UPDATE bot_members SET account_id=? WHERE telegram_id='4242'").run(f.customer.user.id);
+  f.db.prepare("INSERT OR IGNORE INTO bot_members(telegram_id,name,username,status,updated_at,account_id,dm_started) VALUES('4242','B','b','member',?,?,1)").run(NOW(), f.customer.user.id);
+  f.db.prepare("UPDATE sub_accounts SET status='active',plan_id='tier3',paid_until=? WHERE user_id=?").run(NOW() + 30 * 86400, f.customer.user.id);
+  await handleUpdate(f.env, dm("4242", { text: "/account" }), configuration);
+  const text = f.texts("4242").at(-1);
+  assert.match(text, /Plan: Fourplay/); assert.match(text, /Plan ends: .*\(30 days left\)/); assert.match(text, /Pay for a plan/);
+  assert.doesNotMatch(text, /Unlimited/);
+});
+
+test("admins linked only through the panel's Telegram contact get alerts and can approve", async () => {
+  const f = await setup();
+  f.db.prepare("DELETE FROM bot_members WHERE telegram_id='555'").run();
+  f.db.prepare("INSERT INTO account_telegram_contacts(user_id,username,telegram_id,updated_at) VALUES(?,?,?,?)").run(OWNER, "ownerhandle", "9001", NOW());
+  f.db.prepare("INSERT INTO bot_members(telegram_id,name,username,status,updated_at,dm_started) VALUES('9001','Owner','ownerhandle','member',?,1)").run(NOW());
+  await handleUpdate(f.env, dm("4242", { text: f.order.reference + " txn 55AA66BB" }), configuration);
+  assert.ok(f.texts("9001").some((t) => /needs verifying/.test(t) && /\$40\.00/.test(t)), "the owner gets the alert with the amount");
+  await handleUpdate(f.env, press("9001", "pay:yes:" + f.order.reference), configuration);
+  assert.match(f.texts("9001").at(-1), /approved by owner/);
+});

@@ -1,6 +1,6 @@
 import { DAY, policyError, referralAccess } from "./admin-policy.js";
 import { syncReferralSlots } from "./referral-service.js";
-import { startInvitedAccount } from "./subscriptions.js";
+import { openAccountSql, startInvitedAccount } from "./subscriptions.js";
 
 // Registration, the one-use claim, attribution and slot consumption commit
 // together. Every permission/expiry predicate is checked inside the transaction.
@@ -49,7 +49,7 @@ export async function registerInvitedAccount(request, env, helpers) {
             AND i.expires_at IS NOT NULL AND i.expires_at-i.created_at<=p.max_invite_valid_days*${DAY}
             AND st.accounts_created<p.max_accounts_total
             AND (SELECT COUNT(*) FROM admin_user_attribution a JOIN users u ON u.id=a.user_id
-              WHERE a.admin_user_id=p.user_id AND a.origin='admin_invite' AND (u.expires_at IS NULL OR u.expires_at>?5))<p.max_open_accounts))`).bind(...parameters),
+              WHERE a.admin_user_id=p.user_id AND a.origin='admin_invite' AND ${openAccountSql(env, "u", "?5")})<p.max_open_accounts))`).bind(...parameters),
       env.DB.prepare("UPDATE invites SET status='used',redeemed_by_user_id=?1,redeemed_at=?2 WHERE id=?3 AND status='unused' AND EXISTS(SELECT 1 FROM users WHERE id=?1)").bind(id, now, invitation.id),
       env.DB.prepare(`INSERT INTO admin_user_attribution(user_id,admin_user_id,origin,created_at)
         SELECT ?1,created_by_user_id,'admin_invite',?2 FROM invites WHERE id=?3 AND redeemed_by_user_id=?1`).bind(id, now, invitation.id),

@@ -222,6 +222,12 @@ async function deleteAccountData(env, userId, reason) {
   if (user.role !== "user") throw statusError("Administrator accounts cannot be deleted through viewer-account controls.", 403);
   const now = unixNow();
   await releaseReferralForAccount(env, userId, reason, now);
+  // Paid plans: screenshots and reminders go; invoices and payments stay (bookkeeping).
+  if (subscriptionsEnabled(env)) await env.DB.batch([
+    env.DB.prepare("UPDATE sub_order_proofs SET file_id=NULL,caption='',telegram_id=NULL,deleted_at=?2 WHERE order_id IN (SELECT id FROM sub_orders WHERE user_id=?1)").bind(userId, now),
+    env.DB.prepare("UPDATE sub_orders SET status='canceled',decided_at=?2 WHERE user_id=?1 AND status IN('open','submitted')").bind(userId, now),
+    env.DB.prepare("DELETE FROM sub_reminders WHERE user_id=?1").bind(userId),
+  ]).catch(() => {});
   await env.DB.batch([
     env.DB.prepare("UPDATE admin_user_attribution SET end_reason=?2 WHERE user_id=?1").bind(userId, reason),
     env.DB.prepare("UPDATE invites SET redeemed_by_user_id=NULL WHERE redeemed_by_user_id=?1").bind(userId),

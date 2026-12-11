@@ -5,6 +5,7 @@ import { botAdmin } from './bot-admin.js';
 import { appControlsAdmin } from './app-controls.js';
 import { subscriptionsAdmin } from './subscriptions.js';
 import { ordersAdmin } from './orders.js';
+import { openAccountSql, subscriptionsEnabled } from './subscriptions.js';
 const PROFILE_KEYS = ["enabled", ...ADMIN_FLAGS, ...Object.keys(ADMIN_LIMITS)];
 const USER_SORTS = { newest: "u.created_at DESC,u.id", oldest: "u.created_at,u.id", alphabetical: "u.username COLLATE NOCASE,u.id", alphabetical_desc: "u.username COLLATE NOCASE DESC,u.id", expires_soon: "u.expires_at IS NULL,u.expires_at,u.id", most_time: "u.expires_at IS NULL DESC,u.expires_at DESC,u.id", last_login: "u.last_login_at DESC,u.id" };
 const INVITE_SORTS = { newest: "i.created_at DESC,i.id", oldest: "i.created_at,i.id", expires_soon: "i.expires_at IS NULL,i.expires_at,i.id", duration: "i.account_duration_days IS NULL,i.account_duration_days,i.id", creator: "creator.username COLLATE NOCASE,i.created_at DESC,i.id" };
@@ -16,6 +17,19 @@ const first = (env, sql, values = []) => stmt(env, sql, values).first();
 const changes = result => Number(result?.meta?.changes || 0);
 const allowedBody = (body, keys) => { for (const key of Object.keys(body)) if (!keys.includes(key)) throw policyError(`Unsupported field: ${key}`, 400); };
 const permissionProfile = row => Object.fromEntries(PROFILE_KEYS.map(key => [key, Number(row[key])]));
+
+/**
+ * Paid plans on: every admin sees each account's plan, status and end date
+ * (never money amounts), so they can tell who has paid and for how long.
+ */
+async function withPlans(env, list) {
+  if (!subscriptionsEnabled(env) || !list.length) return list;
+  const found = await rows(env, `SELECT s.user_id,s.status,s.paid_until,p.name FROM sub_accounts s LEFT JOIN sub_plans p ON p.id=s.plan_id
+    WHERE s.user_id IN (${list.map((_, i) => "?" + (i + 1)).join(",")})`, list.map((u) => u.id)).catch(() => []);
+  const byId = Object.fromEntries(found.map((r) => [r.user_id, r]));
+  return list.map((u) => ({ ...u, plan: byId[u.id] ? { status: byId[u.id].status, name: byId[u.id].name, paid_until: byId[u.id].paid_until === null ? null : Number(byId[u.id].paid_until) }
+    : { status: "free", name: "Breadcrumbs", paid_until: null } }));
+}
 
 export async function resolveAdminAccess(env, user) {
   if (user.role !== "admin") throw policyError("Administrator permission required.");
@@ -75,7 +89,7 @@ export async function handleAdminRequest(request, env, helpers) {
   if (path.startsWith('/admin/bot/')) return botAdmin(request,env,auth,helpers);
   if (path.startsWith('/admin/subscription')) return subscriptionsAdmin(request,env,auth,helpers);
   if (path.startsWith('/admin/orders') || path.startsWith('/admin/payment-methods')) return ordersAdmin(request,env,auth,helpers);
-  if (path === "/admin/me" && method === "GET") return json({ success: true, admin: { ...publicUser(auth.user), is_owner: auth.isOwner, permissions: permissionProfile(auth.profile) } });
+  if (path === "/admin/me" && method === "GET") return json({ success: true, paid_plans: subscriptionsEnabled(env), admin: { ...publicUser(auth.user), is_owner: auth.isOwner, permissions: permissionProfile(auth.profile) } });
 
   const contactRoute=path.match(/^\/admin\/(users|admins)\/([^/]+)\/telegram$/);
   if(contactRoute&&['GET','PUT'].includes(method)){
@@ -106,7 +120,7 @@ export async function handleAdminRequest(request, env, helpers) {
     else if (status !== "all") throw policyError("Invalid account status filter.", 400);
     const result = await paged(env, options, "FROM users u LEFT JOIN admin_user_attribution a ON a.user_id=u.id LEFT JOIN users creator ON creator.id=a.admin_user_id LEFT JOIN account_telegram_contacts tc ON tc.user_id=u.id LEFT JOIN bot_members tm ON tm.account_id=u.id LEFT JOIN invites ti ON ti.id=tm.invite_id", where, values,
       "tc.username AS telegram_contact_username,tc.telegram_id AS telegram_contact_id,tm.telegram_id,tm.username AS telegram_username,tm.name AS telegram_name,tm.status AS telegram_status,u.id,u.username,u.email,u.role,u.status,u.max_sessions,u.created_at,u.activated_at,u.expires_at,u.last_login_at,a.admin_user_id AS created_by_admin_id,a.origin,creator.username AS created_by_admin_name,(SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id AND s.revoked=0 AND s.expires_at>?1) AS active_sessions");
-    return json({ success: true, users: result.data, pagination: result.pagination });
+    return json({ success: true, users: await withPlans(env, result.data), pagination: result.pagination });
   }
   if (path === "/admin/invites" && method === "GET") {
     const options = listingOptions(url, INVITE_SORTS), values = [], where = [scope(auth, "i.created_by_user_id", values)];
@@ -134,7 +148,7 @@ export async function handleAdminRequest(request, env, helpers) {
       WHERE p.user_id=?6 AND p.enabled=1 AND p.revision=?9 AND p.can_create_invites=1
       AND (SELECT COUNT(*) FROM invites i WHERE i.created_by_user_id=p.user_id AND i.status='unused' AND (i.expires_at IS NULL OR i.expires_at>?7)) < p.max_pending_invites
       AND st.accounts_created+(SELECT COUNT(*) FROM invites i WHERE i.created_by_user_id=p.user_id AND i.status='unused' AND (i.expires_at IS NULL OR i.expires_at>?7)) < p.max_accounts_total
-      AND (SELECT COUNT(*) FROM admin_user_attribution a JOIN users u ON u.id=a.user_id WHERE a.admin_user_id=p.user_id AND a.origin='admin_invite' AND (u.expires_at IS NULL OR u.expires_at>?7))
+      AND (SELECT COUNT(*) FROM admin_user_attribution a JOIN users u ON u.id=a.user_id WHERE a.admin_user_id=p.user_id AND a.origin='admin_invite' AND ${openAccountSql(env, "u", "?7")})
         +(SELECT COUNT(*) FROM invites i WHERE i.created_by_user_id=p.user_id AND i.status='unused' AND (i.expires_at IS NULL OR i.expires_at>?7)) < p.max_open_accounts)`;
     const values = [id, code, duration, sessions, expiry, auth.user.id, now, "unused", ...(auth.isOwner ? [] : [auth.profile.revision])];
     const inserted = await stmt(env, `INSERT INTO invites(id,invite_code,account_duration_days,max_sessions,expires_at,created_by_user_id,created_at,status)
@@ -150,7 +164,7 @@ export async function handleAdminRequest(request, env, helpers) {
     if (!userMatch[2] && method === "GET") {
       const safe = Object.fromEntries(["id", "username", "email", "role", "status", "max_sessions", "created_at", "activated_at", "expires_at", "last_login_at"].map(key => [key, user[key]]));
       const tm=await first(env,"SELECT telegram_id,username AS telegram_username,name AS telegram_name,status AS telegram_status FROM bot_members WHERE account_id=?1",[user.id]);
-      return json({ success: true, user: {...safe,...tm} });
+      return json({ success: true, user: (await withPlans(env, [{...safe,...tm}]))[0] });
     }
     if (userMatch[2] === "logout" && method === "POST") {
       demandPermission(auth, "can_force_logout");

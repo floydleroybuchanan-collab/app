@@ -165,3 +165,20 @@ test("the app hears about a payment decision too (not only Telegram)", async () 
   const latest = (await f.request("/me/entitlements", { token: c.token })).body.entitlements.latest_payment;
   assert.equal(latest.reference, o.reference); assert.equal(latest.status, "rejected"); assert.equal(latest.note, "Nothing arrived");
 });
+
+test("every admin sees each account's plan on the Users page; free accounts do not fill an admin's invite budget", async () => {
+  const f = setup();
+  const staff = await f.staff("inviter", { max_open_accounts: 1, max_accounts_total: 5, max_pending_invites: 3 });
+  const first = await f.invite(staff.token, { account_duration_days: 30, max_sessions: 1 });
+  assert.equal(first.status, 201);
+  const reg = await f.request("/auth/register", { method: "POST", body: { invite_code: first.body.invite.invite_code, username: "freeguy", email: "fg@example.test", password: PASSWORD } });
+  assert.equal(reg.status, 201);
+  // The new account is on the free plan, so the admin can still invite someone else.
+  assert.equal((await f.invite(staff.token, { account_duration_days: 30, max_sessions: 1 })).status, 201);
+  const users = (await f.request("/admin/users", { token: staff.token })).body.users;
+  const row = users.find((u) => u.username === "freeguy");
+  assert.equal(row.plan.status, "free"); assert.equal(row.plan.paid_until, null);
+  assert.equal(JSON.stringify(row).includes("price"), false);
+  const one = (await f.request("/admin/users/" + row.id, { token: staff.token })).body.user;
+  assert.equal(one.plan.name, "Breadcrumbs");
+});

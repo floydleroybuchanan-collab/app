@@ -66,6 +66,17 @@ async function event(env, userId, actor, action, details) {
     [userId, actor, action, details ? JSON.stringify(details) : null, now()]);
 }
 
+/**
+ * SQL for "this account still counts toward an admin's open-account limit".
+ * With paid plans on, accounts never get an end date, so a free-plan account
+ * would count forever and fill the admin's budget: only accounts with a paid
+ * plan or a trial count then.
+ */
+export function openAccountSql(env, alias, nowParam) {
+  const timed = `(${alias}.expires_at IS NULL OR ${alias}.expires_at>${nowParam})`;
+  return subscriptionsEnabled(env) ? `(${timed} AND NOT EXISTS(SELECT 1 FROM sub_accounts sa WHERE sa.user_id=${alias}.id AND sa.status='free'))` : timed;
+}
+
 /** When paid plans were first switched on (recorded the first time it is needed). */
 export async function plansStartedAt(env) {
   await run(env, "INSERT OR IGNORE INTO sub_settings(key,value) VALUES('started_at',?1)", [String(now())]);
@@ -168,7 +179,8 @@ export async function applyTime(env, userId, planId, months, actor, reason) {
   const user = await first(env, "SELECT * FROM users WHERE id=?1", [userId]);
   if (!user) fail("Account not found.", 404);
   const account = await ensureAccount(env, user, at);
-  const base = ["active", "legacy"].includes(account.status) && account.paid_until && Number(account.paid_until) > at ? Number(account.paid_until) : at;
+  // Paying during a trial or a plan adds the time after it ends, so nothing already given is lost.
+  const base = ["active", "legacy", "trial"].includes(account.status) && account.paid_until && Number(account.paid_until) > at ? Number(account.paid_until) : at;
   const until = addMonths(base, span);
   await run(env, `UPDATE sub_accounts SET plan_id=?2,status='active',started_at=COALESCE(started_at,?3),paid_until=?4,updated_at=?3 WHERE user_id=?1`,
     [userId, plan.id, at, until]);

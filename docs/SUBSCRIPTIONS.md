@@ -22,8 +22,8 @@ service and the app behave exactly like 2.7.1.
   plan's time. `/checkout` answers "not set up yet" until a provider is connected.
 - **Expiry**: ended trials and plans return to the free tier (accounts are kept). A
   scheduled job sweeps every minute.
-- **Existing customers**: accounts from before the switch become *legacy* members with
-  every feature until their own account expiry.
+- **Existing customers**: at switch-on every customer account starts on the free plan.
+  Only admin accounts are *legacy* members, with every feature until their own end date.
 
 ## App (needs the new app version)
 - Settings → Account → **Plans & Upgrade**: current plan, free trial, all plans, gift
@@ -51,8 +51,10 @@ service and the app behave exactly like 2.7.1.
      needs a domain on Cloudflare, and the To address must be a verified destination).
 4. Deploy the account Worker, then the admin panel Worker.
 5. In the admin panel: Payment proofs → Ways to pay → add each way customers pay.
-   Give trusted admins "Check payment proofs" in their permissions, and have each of them
-   link Telegram to their admin account so Mr. Charm can alert them.
+   Give trusted admins "Check payment proofs" in their permissions. For alerts, each of you
+   needs a Telegram ID saved in Admins → Telegram (or a linked Mr. Charm member record), and
+   must have pressed Start once in a private chat with Mr. Charm (Telegram blocks bots from
+   messaging people who never did).
 
 ## Admin panel: Plans & Lines (owner only)
 Your admin panel has a new **Plans & Lines** area:
@@ -163,3 +165,25 @@ Customers can switch the payment method on an unpaid invoice (same reference).
 - With a test plan ending within 7 days, the reminder popup appears once on Home.
 - With App controls → Required set above the installed version, channels disappear and the
   update notice has no "Later" button; after updating, channels come back.
+
+## Also changed with paid plans on
+- Mr. Charm's My Account shows the plan and its end date instead of the account end date.
+- Users page (every admin): a Plan column and plan line in Manage (tier, status, end date; no amounts).
+- Payment alerts reach the owner and admins through their Telegram contact saved in the panel too.
+- The app reloads its channel list as soon as an account's supplied channels change.
+- Admin invite budgets: free-plan accounts do not count toward an admin's open-account limit
+  (with plans on, accounts never get an end date, so they would otherwise count forever).
+- Family-and-friend (referral) invites are off: they need timed accounts. Friends get their own
+  invitation from Mr. Charm.
+- Paying during a trial or an active plan adds the new time after the current end.
+- Buying a different tier while a plan is running moves the whole remaining time to the new
+  tier (an upgrade is generous, a downgrade costs the customer). Use Change plan or end date
+  to correct a case by hand.
+- Deleting an account removes its screenshots, reminders and Telegram proof links; its
+  invoices and payments stay for bookkeeping.
+
+## Before building the paid APK
+- Raise the app version (for example 2.8.0, version code 2800) and use that code in App controls
+  → Update notice → Required.
+- The release build also checks the VOD catalog (needs the TMDB key in GitHub) and the upgrade
+  identity; both run only in GitHub Actions.

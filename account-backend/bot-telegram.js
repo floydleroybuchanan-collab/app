@@ -2,6 +2,7 @@ import {supportContacts} from './telegram-contacts.js';
 import {brandText,brandedTelegramBody} from './branding.js';
 import {now,q,rows,settings,content,event,member,assignToken,fail} from './bot-store.js';
 import {paymentUpdate} from './bot-payments.js';
+import {subscriptionsEnabled} from './subscriptions.js';
 import {handleGroupJoinRequest,recordGroupAdmission,maintainGroupInvites,createGroupInvite,revokeGroupInvite} from './bot-group-invites.js';
 export const isMember=m=>['member','administrator','creator'].includes(m.status)||(m.status==='restricted'&&m.is_member===true);
 export async function telegram(env,method,body){
@@ -71,6 +72,13 @@ async function account(env,id,s,tokenOnly){
   return send(env,id,'Your Charming MediaLab invitation token:\n'+inv.invite_code+'\n\n'+(inv.status==='used'?'Already used to register. Sign in using your app username and password.':'Use this once to register in the app.')+'\nKeep this token private.');
  }
  const count=u?await q(env,'SELECT COUNT(*) n FROM sessions WHERE user_id=?1 AND revoked=0 AND expires_at>?2',u.id,now()).first():null;
+ // Paid plans: the plan and its end date matter, not the account's own (empty) end date.
+ const plan=u&&subscriptionsEnabled(env)?await q(env,'SELECT s.status,s.paid_until,p.name FROM sub_accounts s LEFT JOIN sub_plans p ON p.id=s.plan_id WHERE s.user_id=?1',u.id).first().catch(()=>null):null;
+ if(u&&subscriptionsEnabled(env)){
+  const left=plan?.paid_until?Math.max(0,Math.ceil((plan.paid_until-now())/86400)):null;
+  const planLine=!plan||plan.status==='free'?'Plan: Free (Breadcrumbs)':plan.status==='trial'?'Plan: Free trial ('+(plan.name||'')+')':'Plan: '+(plan.name||'Member');
+  return send(env,id,`My Account\nUsername: ${u.username}\nStatus: ${u.status}\n${planLine}\n${plan?.paid_until?'Plan ends: '+new Date(plan.paid_until*1000).toISOString().slice(0,10)+' ('+left+' days left)':'Plan ends: no end date'}\nActive logins: ${count.n} of ${u.max_sessions}\nTelegram: Linked\n\nTo upgrade or renew: in the app open Settings, then Plans & Upgrade, then Pay for a plan. Your invoices: /myinvoices`,keyboard([['🔑 My Token','token'],['Login help','issue:Login / Token'],['Account FAQ','faq'],['Contact an Admin','contact']]));
+ }
  return send(env,id,u?`My Account\nUsername: ${u.username}\nStatus: ${u.status}\nExpiration: ${u.expires_at===null?'Unlimited':new Date(u.expires_at*1000).toISOString()}\nTime remaining: ${u.expires_at===null?'Unlimited':Math.max(0,Math.ceil((u.expires_at-now())/86400))+' days'}\nActive logins: ${count.n} of ${u.max_sessions}\nTelegram: Linked\nInvitation: ${inv?.status||'No surviving record'}`:'Your Telegram is linked. '+(inv?'Your invitation is '+inv.status+'. Register in the app to activate your account.':'An Admin must check or link your existing account.'),keyboard([['🔑 My Token','token'],['Login help','issue:Login / Token'],['Account FAQ','faq'],['Contact an Admin','contact']]));
 }
 async function contact(env,id,s,selected=null){
