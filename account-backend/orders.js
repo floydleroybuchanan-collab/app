@@ -259,7 +259,8 @@ export async function approveOrder(env, reference, actor, body = {}) {
   await grantReferralInvites(env, order.user_id, order.plan_id, order.months, order.reference, result.paid_until);
   await event(env, order.user_id, actor, "order_approved", { reference: order.reference, note });
   const fresh = await first(env, "SELECT * FROM sub_orders WHERE id=?1", [order.id]);
-  await tellCustomer(env, fresh, `Your payment for ${fresh.plan_name} (${fresh.reference}) was confirmed. Your plan is active until ${new Date(result.paid_until * 1000).toISOString().slice(0, 10)}. Enjoy!`);
+  await tellCustomer(env, fresh, `Your payment for ${fresh.plan_name} (${fresh.reference}) was confirmed. Your plan is active until ${new Date(result.paid_until * 1000).toISOString().slice(0, 10)}. Enjoy!`,
+    [...(fresh.download_key ? [[{ text: "📄 Download receipt", url: `${apiBase(env)}/invoice/${fresh.reference}/${fresh.download_key}` }]] : []), [{ text: "📅 My plan", callback_data: "plan:me" }]]);
   await alertStaff(env, fresh, "decided");
   return { order: publicOrder(fresh), paid_until: result.paid_until };
 }
@@ -274,7 +275,8 @@ export async function rejectOrder(env, reference, actor, body = {}) {
   if (!changed(claimed)) fail("This invoice was already " + order.status + ".", 409, "order_closed");
   await event(env, order.user_id, actor, "order_rejected", { reference: order.reference, reason });
   const fresh = await first(env, "SELECT * FROM sub_orders WHERE id=?1", [order.id]);
-  await tellCustomer(env, fresh, `Your payment for ${fresh.plan_name} (${fresh.reference}) could not be confirmed.\nReason: ${reason}\nReply here or contact an Admin if you think this is a mistake.`);
+  await tellCustomer(env, fresh, `Your payment for ${fresh.plan_name} (${fresh.reference}) could not be confirmed.\nReason: ${reason}\nIf you think this is a mistake, message us: /contact`,
+    [[{ text: "💳 Pay again", callback_data: "buy:start" }], [{ text: "💬 Message us", callback_data: "plan:contact" }]]);
   await alertStaff(env, fresh, "decided");
   return { order: publicOrder(fresh) };
 }
@@ -421,12 +423,15 @@ async function emailOwner(env, subject, text) {
 }
 
 /** Messages the customer on Telegram: their linked account, and whoever sent proof for this invoice. */
-async function tellCustomer(env, order, text) {
+/** The account service's public address (for links in Telegram messages). */
+export const apiBase = (env) => String(env.ACCOUNT_API_URL || "https://charmiptv-account-api.agentleakage.workers.dev").replace(/\/$/, "");
+
+async function tellCustomer(env, order, text, buttons) {
   if (!env.TELEGRAM_BOT_TOKEN) return;
   const chats = new Set((await rows(env, "SELECT telegram_id FROM bot_members WHERE account_id=?1 AND blocked=0 AND dm_started=1", [order.user_id])).map((r) => r.telegram_id));
   for (const p of await rows(env, "SELECT DISTINCT telegram_id FROM sub_order_proofs WHERE order_id=?1 AND telegram_id IS NOT NULL", [order.id])) chats.add(p.telegram_id);
   for (const chat of chats) {
-    try { await telegram(env, "sendMessage", { chat_id: chat, text }); }
+    try { await telegram(env, "sendMessage", { chat_id: chat, text, ...(buttons ? { reply_markup: { inline_keyboard: buttons } } : {}) }); }
     catch (e) { await event(env, order.user_id, "system", "order_notice_failed", { error: e.message }); }
   }
 }

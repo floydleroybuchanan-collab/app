@@ -81,6 +81,10 @@ async function plansOverview(body, ticket) {
     const tile = el("div", undefined, "card stat"); tile.append(el("strong", String(value)), el("span", label)); stats.append(tile);
   }
   if (data.expiring7) body.append(stats, button("See who is ending this week and remind them", async () => { subStatus = "expiring7"; plansTab = "subscriptions"; await loadPlans(); }, "primary"));
+  body.append(button("Update Mr. Charm's command menu", async () => {
+    const r = await api("/admin/subscription-bot-commands", "POST", {});
+    message(`Mr. Charm's command menu is updated: customers everywhere, plus ${r.staff} owner/admin chat(s) with their extra commands.`);
+  }));
   body.append(stats, el("h2", "Lines"));
   table(body, ["Kind", "Status", "Lines", "Connections"], data.lines, (r) => [r.role === "free" ? "Free tier" : "Customer", badge(r.status), r.count, r.connections]);
   body.append(button("Refresh", () => loadPlans()));

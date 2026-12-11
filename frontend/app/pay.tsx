@@ -292,6 +292,7 @@ export default function PayScreen() {
                 ))}
               </View>
               <Text style={styles.note}>Every paid plan includes all Live TV channels, Video OnDemand and Multiview. Time is added to any plan you already have.</Text>
+              <Text style={styles.note}>{"Prefer your phone? Link Mr. Charm in Settings → Account, then send /pay to Mr. Charm in Telegram to get the same invoice there."}</Text>
             </>
           )}
         </ScrollView>

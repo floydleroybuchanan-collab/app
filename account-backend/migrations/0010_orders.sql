@@ -112,5 +112,13 @@ CREATE TABLE IF NOT EXISTS sub_referrals (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sub_referrals_code ON sub_referrals(invite_code) WHERE invite_code IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_sub_referrals_owner ON sub_referrals(owner_user_id, status);
 
+-- One-time links from the app that connect an account to Mr. Charm (hash only, 15 minutes).
+CREATE TABLE IF NOT EXISTS bot_link_codes (
+ code_hash TEXT PRIMARY KEY,
+ user_id TEXT NOT NULL,
+ expires_at INTEGER NOT NULL,
+ used_at INTEGER
+);
+
 -- Admins who may approve or reject payments.
 ALTER TABLE admin_profiles ADD COLUMN can_approve_payments INTEGER NOT NULL DEFAULT 0 CHECK (can_approve_payments IN (0,1));

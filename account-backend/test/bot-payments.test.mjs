@@ -109,7 +109,7 @@ test("My Account in Mr. Charm shows the plan and its end date when paid plans ar
   f.db.prepare("UPDATE sub_accounts SET status='active',plan_id='tier3',paid_until=? WHERE user_id=?").run(NOW() + 30 * 86400, f.customer.user.id);
   await handleUpdate(f.env, dm("4242", { text: "/account" }), configuration);
   const text = f.texts("4242").at(-1);
-  assert.match(text, /Plan: Fourplay/); assert.match(text, /Plan ends: .*\(30 days left\)/); assert.match(text, /Pay for a plan/);
+  assert.match(text, /Plan: Fourplay/); assert.match(text, /Plan ends: .*\(30 days left\)/); assert.match(text, /use \/pay/);
   assert.doesNotMatch(text, /Unlimited/);
 });
 

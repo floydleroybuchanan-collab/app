@@ -71,3 +71,11 @@ test("invoices carry direct WhatsApp and Telegram links, and only real WhatsApp/
   assert.match(pay, /Message us directly/); assert.match(pay, /Message us on WhatsApp/); assert.match(pay, /Message us on Telegram/);
   assert.match(pay, /cash-outline/); assert.match(pay, /logo-bitcoin/);
 });
+
+test("Settings can link Mr. Charm (QR on TV, a tap on phones) and the Pay screen points to /pay", async () => {
+  const settings = await text("app/(tabs)/settings.tsx"), auth = await text("src/auth/AuthContext.tsx"), api = await text("src/auth/accountApi.ts"), pay = await text("app/pay.tsx");
+  assert.match(api, /"\/me\/telegram-link"/);
+  assert.match(auth, /telegramLink: \(create: boolean\)/); assert.match(auth, /start=link_\[A-Z0-9\]\{12\}/, "only a real Mr. Charm link is accepted");
+  assert.match(settings, /Link Mr\. Charm/); assert.match(settings, /<LocalQrCode value=\{tgLink\.url\}/); assert.match(settings, /Mr\. Charm \(Telegram\)/);
+  assert.match(pay, /send \/pay to Mr\. Charm/);
+});

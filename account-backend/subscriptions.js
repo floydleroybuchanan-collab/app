@@ -12,6 +12,7 @@
 import { lastReminders, remindNow } from "./reminders.js";
 import { grantReferralInvites } from "./plan-referrals.js";
 import { pdfResponse, renderTablePdf } from "./report-pdf.js";
+import { publishCommands } from "./bot-payments.js";
 
 const DAY = 86400;
 // supplied_channels: the paid channels (own line or shared sources).
@@ -493,6 +494,25 @@ function checkPlanEdit(body, existing) {
     referral_invites: next.referral_invites, referral_months: next.referral_months };
 }
 
+/** Gift codes for a plan (shown once; only hashes are stored). Used by the panel and Mr. Charm. */
+export async function createGiftCodes(env, { plan_id, months, count, note }, actorId) {
+  const at = now();
+  const plan = await getPlan(env, String(plan_id || ""));
+  if (!plan || plan.id === "free" || plan.id === "legacy") fail("Choose a paid plan.");
+  const length = Number.isInteger(months) ? months : plan.months;
+  if (length < 1 || length > 60) fail("Months must be between 1 and 60.");
+  const many = Number.isInteger(count) ? count : 1;
+  if (many < 1 || many > 100) fail("Make 1–100 codes at a time.");
+  const codes = [];
+  for (let i = 0; i < many; i++) {
+    const code = codeText();
+    await run(env, "INSERT INTO sub_codes(code_hash,hint,plan_id,months,status,note,created_by,created_at) VALUES(?1,?2,?3,?4,'unused',?5,?6,?7)",
+      [await sha256("code:" + cleanCode(code)), code.slice(-4), plan.id, length, note ? String(note).slice(0, 200) : null, actorId, at]);
+    codes.push(code);
+  }
+  return { codes, plan_id: plan.id, plan_name: plan.name, months: length };
+}
+
 function codeText() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const bytes = crypto.getRandomValues(new Uint8Array(12));
@@ -579,6 +599,12 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
   }
   // Recent accounts: everyone created in the last N days (who made them, their old end date,
   // their plan now), as a list or a spreadsheet; then give a tier to the ones the owner picks.
+  // Puts Mr. Charm's command menus in Telegram (customers, admins, owner, group).
+  if (path === "/admin/subscription-bot-commands" && method === "POST") {
+    const result = await publishCommands(env);
+    await done("bot_commands_published", null, result);
+    return json({ success: true, ...result });
+  }
   // Payments, 30 per page (list or a PDF of one page), and every paid account as one PDF.
   const methodNames = async () => Object.fromEntries((await rows(env, "SELECT id,name FROM sub_payment_methods").catch(() => [])).map((m) => [m.id, m.name]));
   const paidWith = (names, provider) => provider.startsWith("manual:") ? names[provider.slice(7)] || "Manual payment" : provider === "code" ? "Gift code" : provider === "manual" ? "Added by owner" : provider;
@@ -752,22 +778,10 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
 
   if (path === "/admin/subscription-codes" && method === "POST") {
     const body = await safeJson(request);
-    const plan = await getPlan(env, String(body.plan_id || ""));
-    if (!plan || plan.id === "free") fail("Choose a paid plan.");
-    const months = Number.isInteger(body.months) ? body.months : plan.months;
-    if (months < 1 || months > 60) fail("Months must be between 1 and 60.");
-    const count = Number.isInteger(body.count) ? body.count : 1;
-    if (count < 1 || count > 100) fail("Make 1–100 codes at a time.");
-    const codes = [];
-    for (let i = 0; i < count; i++) {
-      const code = codeText();
-      await run(env, "INSERT INTO sub_codes(code_hash,hint,plan_id,months,status,note,created_by,created_at) VALUES(?1,?2,?3,?4,'unused',?5,?6,?7)",
-        [await sha256("code:" + cleanCode(code)), code.slice(-4), plan.id, months, body.note ? String(body.note).slice(0, 200) : null, auth.user.id, at]);
-      codes.push(code);
-    }
-    await done("subscription_codes_created", null, { plan: plan.id, months, count });
+    const made = await createGiftCodes(env, body, auth.user.id);
+    await done("subscription_codes_created", null, { plan: made.plan_id, months: made.months, count: made.codes.length });
     // Shown once: only hashes are stored.
-    return json({ success: true, codes, plan_id: plan.id, months }, 201);
+    return json({ success: true, codes: made.codes, plan_id: made.plan_id, months: made.months }, 201);
   }
   if (path === "/admin/subscription-codes" && method === "GET")
     return json({ success: true, codes: await rows(env, "SELECT code_hash,hint,plan_id,months,status,note,created_at,used_by,used_at FROM sub_codes ORDER BY created_at DESC LIMIT 500") });

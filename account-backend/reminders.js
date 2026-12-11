@@ -41,11 +41,13 @@ async function support(env) {
 }
 
 /** Sends to every private chat linked to the account. Returns how many got it. */
-async function deliver(env, userId, text) {
+async function deliver(env, userId, text, trial = false) {
   if (!env.TELEGRAM_BOT_TOKEN) return 0;
   let sent = 0;
+  // Renew right from the reminder (Mr. Charm makes the invoice).
+  const reply_markup = { inline_keyboard: [[{ text: trial ? "💳 Choose a plan" : "💳 Renew now", callback_data: trial ? "buy:start" : "buy:renew" }], [{ text: "📅 My plan", callback_data: "plan:me" }]] };
   for (const m of await rows(env, "SELECT telegram_id FROM bot_members WHERE account_id=?1 AND blocked=0 AND dm_started=1", [userId])) {
-    try { await telegram(env, "sendMessage", { chat_id: m.telegram_id, text }); sent++; } catch { /* counted as not delivered */ }
+    try { await telegram(env, "sendMessage", { chat_id: m.telegram_id, text, reply_markup }); sent++; } catch { /* counted as not delivered */ }
   }
   return sent;
 }
@@ -73,7 +75,7 @@ export async function sendRenewalReminders(env, limit = 25) {
     // A later reminder replaces earlier ones that never went out.
     for (const earlier of kind === "1d" ? ["2d", "7d"] : kind === "2d" ? ["7d"] : [])
       await run(env, "INSERT OR IGNORE INTO sub_reminders(user_id,until_at,kind,sent_at,delivered) VALUES(?1,?2,?3,?4,0)", [account.user_id, account.paid_until, earlier, at]);
-    const delivered = await deliver(env, account.user_id, reminderText(account, links));
+    const delivered = await deliver(env, account.user_id, reminderText(account, links), account.status === "trial");
     await run(env, "UPDATE sub_reminders SET delivered=?4 WHERE user_id=?1 AND until_at=?2 AND kind=?3", [account.user_id, account.paid_until, kind, delivered]);
     count++;
   }
@@ -89,7 +91,7 @@ export async function remindNow(env, userId, actor) {
     throw Object.assign(new Error("This account has no plan end date coming up."), { status: 409 });
   const recent = await first(env, "SELECT sent_at FROM sub_reminders WHERE user_id=?1 AND kind LIKE 'manual%' AND sent_at>?2", [userId, at - 3600]);
   if (recent) throw Object.assign(new Error("A reminder was sent to this customer less than an hour ago."), { status: 429 });
-  const delivered = await deliver(env, userId, reminderText(account, await support(env)));
+  const delivered = await deliver(env, userId, reminderText(account, await support(env)), account.status === "trial");
   await run(env, "INSERT INTO sub_reminders(user_id,until_at,kind,sent_at,delivered) VALUES(?1,?2,?3,?4,?5)", [userId, account.paid_until, "manual:" + actor + ":" + at, at, delivered]);
   return { delivered: delivered > 0 };
 }

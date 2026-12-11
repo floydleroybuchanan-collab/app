@@ -78,7 +78,8 @@ import {
 } from "@/src/core/deviceCodecCapabilities";
 import * as FileSystem from "expo-file-system/legacy";
 import { useAuth } from "@/src/auth/AuthContext";
-import type { ReferralSummary } from "@/src/auth/accountApi";
+import type { ReferralSummary, TelegramLink } from "@/src/auth/accountApi";
+import { LocalQrCode } from "@/src/components/LocalQrCode";
 import { restoreFullBackup, writeFullBackup } from "@/src/utils/fullBackup";
 import { useTvRouteEntryFocus } from "@/src/hooks/use-tv-route-entry-focus";
 import { IconRailSettings } from "@/src/components/IconRailSettings";
@@ -235,7 +236,7 @@ function SettingsScreenContent() {
   const phoneUi = usePhoneUi();
   const router = useRouter();
   const { iconRailEntryTag } = useIconRailFocusBoundary();
-  const { user: accountUser, signOut, loadReferrals, createReferral, deleteReferral, cancelAccount, entitlements } = useAuth();
+  const { user: accountUser, signOut, loadReferrals, createReferral, deleteReferral, cancelAccount, entitlements, telegramLink } = useAuth();
   const {
     channels,
     favorites,
@@ -302,6 +303,20 @@ function SettingsScreenContent() {
   const [channelEditPage, setChannelEditPage] = useState(0);
   const clearFavoritesTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [referral, setReferral] = useState<ReferralSummary | null>(null);
+  // Mr. Charm (Telegram) link: status, and a one-time link shown as a QR code on TV.
+  const [tgLink, setTgLink] = useState<TelegramLink | null>(null);
+  const [tgStatus, setTgStatus] = useState<string | null>(null);
+  useEffect(() => {
+    if (section !== "account") return;
+    void telegramLink(false).then((r) => { if (r.data) setTgLink(r.data); });
+  }, [section, telegramLink]);
+  const linkMrCharm = useCallback(async () => {
+    setTgStatus(null);
+    const r = await telegramLink(true);
+    if (!r.data?.url) { setTgStatus(r.error || "Mr. Charm is not available right now."); return; }
+    setTgLink(r.data);
+    if (phoneUi) void Linking.openURL(r.data.url).catch(() => setTgStatus("Could not open Telegram."));
+  }, [phoneUi, telegramLink]);
   const [referralBusy, setReferralBusy] = useState(false);
   const [referralStatus, setReferralStatus] = useState<string | null>(null);
   const [cancelArmed, setCancelArmed] = useState(false);
@@ -1303,6 +1318,16 @@ function SettingsScreenContent() {
                     <Action label="Plans & Upgrade" icon="sparkles-outline" onPress={() => router.push("/upgrade" as any)} />
                   </>
                 ) : null}
+                <InfoRow label="Mr. Charm (Telegram)" value={tgLink?.linked ? `Linked${tgLink.telegram_username ? " · @" + tgLink.telegram_username : ""}` : "Not linked"} />
+                <Text style={styles.help}>Link Mr. Charm to get plan reminders and payment updates in Telegram, and to pay, check your plan or make friend codes from your phone.</Text>
+                <Action label={tgLink?.linked ? "Link a different Telegram" : "Link Mr. Charm"} icon="paper-plane-outline" onPress={() => void linkMrCharm()} />
+                {tgLink?.url && !phoneUi ? (
+                  <View style={{ flexDirection: "row", gap: 14, alignItems: "center", marginVertical: 6 }}>
+                    <LocalQrCode value={tgLink.url} size={ph(112)} />
+                    <Text style={[styles.help, { flex: 1 }]}>Scan with your phone and press Start in Telegram. This code works once, for 15 minutes.</Text>
+                  </View>
+                ) : null}
+                {tgStatus ? <Text style={styles.status}>{tgStatus}</Text> : null}
                 <Action label="Sign Out" icon="log-out-outline" onPress={() => void signOut()} />
                 <View style={styles.divider} />
                 <Text style={styles.dangerTitle}>Permanently cancel account</Text>

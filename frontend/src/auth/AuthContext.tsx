@@ -9,6 +9,8 @@ import {
   generateReferralInvite,
   listOrdersRequest,
   markOrderPaidRequest,
+  telegramLinkRequest,
+  type TelegramLink,
   deleteReferralInviteHistory,
   getCurrentAccount,
   getEntitlements,
@@ -141,6 +143,8 @@ type AuthContextValue = {
   redeemCode: (code: string) => Promise<string | null>;
   /** Invoices for Pay for a plan. A newly approved payment refreshes the plan and channels. */
   payments: (action: PaymentAction) => Promise<PaymentResult>;
+  /** Mr. Charm: whether this account is linked, or a one-time link to connect it. */
+  telegramLink: (create: boolean) => Promise<{ data: TelegramLink | null; error: string | null }>;
   /** Free-tier sign-up without an invitation (where the service allows it). */
   signUp: (username: string, email: string, password: string) => Promise<string | null>;
 };
@@ -391,6 +395,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [applyEntitlements, refreshContent]);
 
   const lastApprovalRef = useRef<number | null>(null);
+  const telegramLink = useCallback(async (create: boolean) => {
+    const token = tokenRef.current;
+    if (!token) return { data: null, error: "Please sign in again." };
+    const result = await telegramLinkRequest(token, create);
+    if (!result.response?.ok || !result.data.success || !result.data.link) return { data: null, error: result.data.error || "Mr. Charm is not available right now." };
+    const link = result.data.link;
+    const url = typeof link.url === "string" && /^https:\/\/t\.me\/[A-Za-z0-9_]{3,64}\?start=link_[A-Z0-9]{12}$/.test(link.url) ? link.url : undefined;
+    return { data: { linked: link.linked === true, telegram_username: typeof link.telegram_username === "string" ? link.telegram_username.slice(0, 64) : null,
+      telegram_name: typeof link.telegram_name === "string" ? link.telegram_name.slice(0, 80) : null, bot_username: typeof link.bot_username === "string" ? link.bot_username.slice(0, 64) : null,
+      ...(url ? { url, expires_at: Number(link.expires_at) || undefined } : {}) }, error: null };
+  }, []);
+
   const payments = useCallback(async (action: PaymentAction): Promise<PaymentResult> => {
     const token = tokenRef.current;
     if (!token) return { payload: null, order: null, error: "Please sign in again." };
@@ -475,8 +491,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     startTrial,
     redeemCode,
     payments,
+    telegramLink,
     signUp,
-  }), [cancelAccount, entitlements, notice, payments, redeemCode, referralRequest, refreshEntitlements, register, restore, signIn, signOut, signUp, startTrial, status, user]);
+  }), [cancelAccount, entitlements, notice, payments, telegramLink, redeemCode, referralRequest, refreshEntitlements, register, restore, signIn, signOut, signUp, startTrial, status, user]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

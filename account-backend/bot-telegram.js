@@ -1,7 +1,7 @@
 import {supportContacts} from './telegram-contacts.js';
 import {brandText,brandedTelegramBody} from './branding.js';
 import {now,q,rows,settings,content,event,member,assignToken,fail} from './bot-store.js';
-import {paymentUpdate} from './bot-payments.js';
+import {paymentUpdate,privateCommandName} from './bot-payments.js';
 import {subscriptionsEnabled} from './subscriptions.js';
 import {handleGroupJoinRequest,recordGroupAdmission,maintainGroupInvites,createGroupInvite,revokeGroupInvite} from './bot-group-invites.js';
 export const isMember=m=>['member','administrator','creator'].includes(m.status)||(m.status==='restricted'&&m.is_member===true);
@@ -58,6 +58,8 @@ export function intent(text){
 async function help(env,id,s){
  const items=[['📖 Charming MediaLab User Guide','guide'],['📥 Download Charming MediaLab','downloads'],['🔑 Account Help','account'],['🛠 Troubleshooting','troubleshooting'],['📜 Rules & Information','rules'],['👤 Contact an Admin','contact'],['❓ About Mr. Charm','about']];
  for(const [key,label] of [['app_help','▶ Sources & Multiview Help'],['whats_new','✨ What’s New'],['status','Service Status']]){const c=await content(env,key);if(c.enabled&&c.body.trim())items.push([label,key]);}
+ // Paid plans: plan, paying and invites (answered privately).
+ if(subscriptionsEnabled(env))items.splice(3,0,['📅 My plan & paying','plan:me'],['🎁 Family & Friend invites','ref:show'],['💬 Message the owner','plan:contact']);
  const result=await send(env,id,'Here’s what I can help you with. Click one of the buttons below.',keyboard(items));
  await event(env,id,'help_menu_delivered');return result;
 }
@@ -77,7 +79,7 @@ async function account(env,id,s,tokenOnly){
  if(u&&subscriptionsEnabled(env)){
   const left=plan?.paid_until?Math.max(0,Math.ceil((plan.paid_until-now())/86400)):null;
   const planLine=!plan||plan.status==='free'?'Plan: Free (Breadcrumbs)':plan.status==='trial'?'Plan: Free trial ('+(plan.name||'')+')':'Plan: '+(plan.name||'Member');
-  return send(env,id,`My Account\nUsername: ${u.username}\nStatus: ${u.status}\n${planLine}\n${plan?.paid_until?'Plan ends: '+new Date(plan.paid_until*1000).toISOString().slice(0,10)+' ('+left+' days left)':'Plan ends: no end date'}\nActive logins: ${count.n} of ${u.max_sessions}\nTelegram: Linked\n\nTo upgrade or renew: in the app open Settings, then Plans & Upgrade, then Pay for a plan. Your invoices: /myinvoices`,keyboard([['🔑 My Token','token'],['Login help','issue:Login / Token'],['Account FAQ','faq'],['Contact an Admin','contact']]));
+  return send(env,id,`My Account\nUsername: ${u.username}\nStatus: ${u.status}\n${planLine}\n${plan?.paid_until?'Plan ends: '+new Date(plan.paid_until*1000).toISOString().slice(0,10)+' ('+left+' days left)':'Plan ends: no end date'}\nActive logins: ${count.n} of ${u.max_sessions}\nTelegram: Linked\n\nTo upgrade or renew, tap below or use /pay. Your invoices: /myinvoices`,keyboard([['📅 My plan','plan:me'],['💳 Pay or renew','buy:start'],['🧾 My invoices','inv:list'],['🔑 My Token','token'],['Contact an Admin','contact']]));
  }
  return send(env,id,u?`My Account\nUsername: ${u.username}\nStatus: ${u.status}\nExpiration: ${u.expires_at===null?'Unlimited':new Date(u.expires_at*1000).toISOString()}\nTime remaining: ${u.expires_at===null?'Unlimited':Math.max(0,Math.ceil((u.expires_at-now())/86400))+' days'}\nActive logins: ${count.n} of ${u.max_sessions}\nTelegram: Linked\nInvitation: ${inv?.status||'No surviving record'}`:'Your Telegram is linked. '+(inv?'Your invitation is '+inv.status+'. Register in the app to activate your account.':'An Admin must check or link your existing account.'),keyboard([['🔑 My Token','token'],['Login help','issue:Login / Token'],['Account FAQ','faq'],['Contact an Admin','contact']]));
 }
@@ -202,7 +204,7 @@ export async function handleUpdate(env,u,s){
  if(!privateChat&&!alertChat&&String(m.chat.id)!==s.group_id)return;
  if(cb)await telegram(env,'answerCallbackQuery',{callback_query_id:cb.id});
  if(alertChat){await member(env,user);await paymentUpdate(env,String(user.id),u,m,'',cb,false,String(m.chat.id));return;}
- const text=u.message?.text||'';if(!privateChat&&!cb&&!/\bmr\.?\s*charm\b/i.test(text)&&!/^\/help(?:@\w+)?(?:\s|$)/i.test(text))return;
+ const text=u.message?.text||'';if(!privateChat&&!cb&&!/\bmr\.?\s*charm\b/i.test(text)&&!/^\/help(?:@\w+)?(?:\s|$)/i.test(text)&&!privateCommandName(text))return;
  const id=String(user.id);await member(env,user);
  if(!privateChat)env={...env,BOT_GROUP_REPLY:{chat_id:s.group_id,user_id:id,callback_query_id:cb?.id,message_thread_id:m.message_thread_id}};
  const window=Math.floor(now()/60);
@@ -212,6 +214,8 @@ export async function handleUpdate(env,u,s){
  const cmd=cb?.data||intent(text);
  if(cmd==='help'&&(text.startsWith('/')||/mr\.?\s*charm/i.test(text)||cb))await q(env,'DELETE FROM bot_conversations WHERE telegram_id=?1',id).run();
  try{
+  // Account and payment commands typed in the group are answered only to that person, pointing to a private chat.
+  if(!privateChat&&!cb&&privateCommandName(text)){await send(env,id,'For your privacy I only do that in a private chat with me. Tap below, press Start, then send it again.',activate(s));return;}
   // Paid plans: payment proofs, invoice links and the admins' payment commands.
   if(await paymentUpdate(env,id,u,m,text,cb,privateChat))return;
   if(!privateChat&&!cb&&cmd==='help'&&m.message_id){

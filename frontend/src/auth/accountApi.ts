@@ -68,7 +68,11 @@ type AccountEnvelope = {
   plans?: unknown;
   account_code?: string;
   bot_username?: string | null;
+  /** Mr. Charm link status, or a one-time link to connect this account. */
+  link?: TelegramLink;
 };
+
+export type TelegramLink = { linked: boolean; telegram_username: string | null; telegram_name: string | null; bot_username: string | null; url?: string; expires_at?: number };
 
 export type AccountApiResult = {
   response: Response | null;
@@ -194,6 +198,11 @@ export function startTrialRequest(token: string, deviceId?: string | null): Prom
 
 export function redeemCodeRequest(token: string, code: string): Promise<AccountApiResult> {
   return accountRequest("/redeem", { method: "POST", body: JSON.stringify({ code: code.trim() }) }, token);
+}
+
+/** Mr. Charm (Telegram): link status, or a new one-time link (15 minutes). */
+export function telegramLinkRequest(token: string, create: boolean): Promise<AccountApiResult> {
+  return accountRequest("/me/telegram-link", { method: create ? "POST" : "GET", ...(create ? { body: "{}" } : {}) }, token);
 }
 
 /** Pay for a plan: invoices with a reference unique to this account. */

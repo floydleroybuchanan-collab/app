@@ -7,6 +7,7 @@ import { invoiceDownload, ordersRoute, sweepOrders } from "./orders.js";
 import { accountTimeEnded } from "./subscriptions.js";
 import { sendRenewalReminders } from "./reminders.js";
 import { createPlanReferral, hidePlanReferral, planReferralSummary } from "./plan-referrals.js";
+import { createLinkCode, linkStatus } from "./bot-link.js";
 import { entitlements, openSignup, redeemCode, startTrial, subscriptionSources, subscriptionsEnabled, sweepSubscriptions } from "./subscriptions.js";
 const DAY = 86400;
 const SESSION_DAYS = 30;
@@ -80,6 +81,12 @@ export default {
         const auth = await requireUser(request, env);
         if (!auth.ok) return auth.response;
         return await ordersRoute(request, env, auth.user, { json, safeJson });
+      }
+      // Link this app account to Mr. Charm (Telegram): status, or a one-time link.
+      if (path === "/me/telegram-link" && ["GET", "POST"].includes(request.method)) {
+        const auth = await requireUser(request, env);
+        if (!auth.ok) return auth.response;
+        return json({ success: true, link: request.method === "GET" ? await linkStatus(env, auth.user) : await createLinkCode(env, auth.user) });
       }
       if (path === "/auth/signup" && request.method === "POST") return await openSignup(request, env, { safeJson, json, hashPassword, issueSession, publicUser, audit });
       if (path === "/checkout" && request.method === "POST" && subscriptionsEnabled(env)) {
