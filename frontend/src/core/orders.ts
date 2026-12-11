@@ -29,6 +29,9 @@ export type Order = {
   decision_note: string;
   /** Private link to the invoice copy page (no extension) on the account service. */
   download_path: string | null;
+  /** A discount code used on this invoice, and the price before it. */
+  discount_code: string | null;
+  original_cents: number | null;
 };
 
 /** Formats offered for the downloadable copy, in the order shown. */
@@ -76,6 +79,8 @@ export function sanitizeOrder(raw: unknown): Order | null {
     txn_id: typeof o.txn_id === "string" ? o.txn_id.slice(0, 100) : null,
     created_at: num(o.created_at), expires_at: num(o.expires_at), submitted_at: optNum(o.submitted_at), decided_at: optNum(o.decided_at),
     decision_note: str(o.decision_note, 300),
+    discount_code: typeof o.discount_code === "string" && /^[A-Z0-9_-]{1,24}$/.test(o.discount_code) ? o.discount_code : null,
+    original_cents: typeof o.original_cents === "number" && Number.isFinite(o.original_cents) ? Math.max(0, Math.round(o.original_cents)) : null,
     download_path: typeof o.download_path === "string" && /^\/invoice\/CM-[A-Z0-9]{4}-[A-Z0-9]{6}\/[0-9a-f]{32}$/.test(o.download_path) ? o.download_path : null,
   };
 }

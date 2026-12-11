@@ -40,6 +40,13 @@ export function AccountNotices() {
           : { id: `pay:${pay.reference}:${pay.status}`, kicker: pay.status === "reversed" ? "PAYMENT REVERSED" : "PAYMENT NOT CONFIRMED", title: "Your payment could not be confirmed",
             body: `${pay.reference}${pay.note ? `: ${pay.note}` : ""}. Contact an Admin if you think this is a mistake.`, action: "Pay for a plan", target: "/pay" });
       }
+      // An unpaid invoice in its last 6 hours.
+      const inv = ent.open_invoice;
+      if (inv && inv.expires_at - Math.floor(Date.now() / 1000) <= 6 * 3600) {
+        const hours = Math.max(1, Math.round((inv.expires_at - Math.floor(Date.now() / 1000)) / 3600));
+        candidates.push({ id: `inv:${inv.reference}`, kicker: "INVOICE EXPIRES SOON", title: `Your invoice expires in about ${hours} hour${hours === 1 ? "" : "s"}`,
+          body: `${inv.reference} for ${inv.plan_name}. Already paid? Send the transaction ID on the invoice, or the screenshot to Mr. Charm.`, action: "Open invoice", target: "/pay" });
+      }
       const stage = renewalStage(ent), due = renewalDue(ent);
       if (stage && due) {
         const what = due.trial ? "Your free trial" : ent.status === "legacy" ? "Your membership" : `Your ${ent.plan?.name || ""} plan`.replace("  ", " ");

@@ -39,6 +39,7 @@ export function invoiceModel(order, extra = {}) {
   facts.push(["Billed to", extra.username || "Charming MediaLab customer"]);
   if (extra.accountCode) facts.push(["Account code", extra.accountCode]);
   if (order.txn_id) facts.push(["Transaction ID", order.txn_id]);
+  if (order.discount_code) facts.push(["Discount", `${order.discount_code}, was ${moneyText(order.original_cents, order.currency)}`]);
   const proofLink = extra.botUsername ? `t.me/${extra.botUsername}?start=${order.reference}` : null;
   const sections = [];
   if (!paid && ["open", "submitted"].includes(order.status)) {

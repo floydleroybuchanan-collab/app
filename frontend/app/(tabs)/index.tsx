@@ -5,7 +5,7 @@ import { findNodeHandle, Pressable, ScrollView, StyleSheet, Text, View, useWindo
 import { Image } from "expo-image";
 import { loadVodContinue, loadVodRecent, sameVodRecent, vodTitleSection, type VodRecentItem } from "@/src/core/vodRecent";
 import { useActiveProfile } from "@/src/core/profiles";
-import { canUse, useEntitlements } from "@/src/core/entitlements";
+import { canUse, planBadge, useEntitlements } from "@/src/core/entitlements";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
 import { LinearGradient } from "expo-linear-gradient";
@@ -239,7 +239,10 @@ function LiveTvHomeScreenContent() {
   // Movies and episodes stopped part way (one card per show, its latest episode).
   const [vodContinue, setVodContinue] = useState<VodRecentItem[]>([]);
   // No Video OnDemand rows (and no lookups) on a profile that may not use it.
-  const planAllowsVod = canUse(useEntitlements(), "vod");
+  const homeEntitlements = useEntitlements();
+  const planAllowsVod = canUse(homeEntitlements, "vod");
+  // Plan badge: always shows the plan and days left (tap for Plans & Upgrade).
+  const badge = planBadge(homeEntitlements);
   const vodAllowed = useActiveProfile().rules.vod && planAllowsVod;
   useFocusEffect(
     useCallback(() => {
@@ -277,6 +280,12 @@ function LiveTvHomeScreenContent() {
         <View style={styles.topbar}>
           <GlassPageTitle page="Live TV" style={{ flex: 1 }} />
           <View style={styles.topRight}>
+            {badge ? (
+              <Pressable onPress={() => router.push("/upgrade" as any)} style={({ focused }: any) => [styles.searchHit, focused && styles.focused]} testID="home-plan-badge">
+                <Ionicons name="ribbon-outline" size={14} color="#fff" />
+                <Text style={styles.searchText}>{badge}</Text>
+              </Pressable>
+            ) : null}
             <Pressable
               onPress={() => router.replace("/search" as any)}
               style={({ focused }: any) => [styles.searchHit, focused && styles.focused]}

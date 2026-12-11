@@ -123,7 +123,7 @@ async function loadView() {
   loading.remove();const rows=data[view],pagination=data.pagination;
   listState.page=pagination.page;
   const columns={
-    users:["Account","Status",paidPlans?"Plan":"Account time","Sessions","Created by","Created / last login",""],
+    users:["Account","Status",paidPlans?"Plan":"Account time","Sessions","Mr. Charm","Created by","Created / last login",""],
     invites:["Code","Status","Used by","Account allowance","Created by","Created","Code expires / redeemed",""],
     admins:["Administrator","Access","Accounts created / active","Ended accounts","Invites / referrals","Last login",""],
     activity:["When","Administrator","Action","Viewer"],
@@ -145,7 +145,7 @@ const PLAN_STATUS={free:"Free",trial:"Free trial",active:"Paid",legacy:"Unlimite
 function planText(p){return (p.status==="active"?p.name+" · Paid":PLAN_STATUS[p.status]||p.status)+(p.paid_until?" · ends "+new Date(p.paid_until*1000).toLocaleDateString():"");}
 function userRow(u) {
   const actions=el("div",undefined,"actions");actions.append(button("Manage",()=>editUser(u)));if(permitted("can_manage_bot"))actions.append(button("Telegram",()=>editTelegramContact(u,"users")));
-  return [cell(u.username,u.email+(u.telegram_contact_username?" · Saved Telegram: @"+u.telegram_contact_username:"")+(u.telegram_id?" · Telegram: "+(u.telegram_username?"@"+u.telegram_username:u.telegram_name)+" · "+u.telegram_id:"")),badge(u.status),(u.plan?cell(u.plan.status==="active"?u.plan.name:PLAN_STATUS[u.plan.status]||u.plan.status,u.plan.paid_until?remaining(u.plan.paid_until)+" · "+date(u.plan.paid_until):"No end date"):cell(remaining(u.expires_at),date(u.expires_at))),String(u.active_sessions)+" / "+u.max_sessions,
+  return [cell(u.username,u.email+(u.telegram_contact_username?" · Saved Telegram: @"+u.telegram_contact_username:"")+(u.telegram_id?" · Telegram: "+(u.telegram_username?"@"+u.telegram_username:u.telegram_name)+" · "+u.telegram_id:"")),badge(u.status),(u.plan?cell(u.plan.status==="active"?u.plan.name:PLAN_STATUS[u.plan.status]||u.plan.status,u.plan.paid_until?remaining(u.plan.paid_until)+" · "+date(u.plan.paid_until):"No end date"):cell(remaining(u.expires_at),date(u.expires_at))),String(u.active_sessions)+" / "+u.max_sessions,cell(u.telegram_id?"Linked":"Not linked",u.telegram_id?(u.telegram_username?"@"+u.telegram_username:u.telegram_name||""):"Reminders in the app only"),
     cell(u.created_by_admin_name||"Unknown historical creator",u.origin==="referral"?"Via family / friend":u.origin==="admin_invite"?"Direct admin invite":"No surviving attribution"),cell(date(u.created_at),"Last login: "+date(u.last_login_at)),actions];
 }
 function inviteRow(i) {

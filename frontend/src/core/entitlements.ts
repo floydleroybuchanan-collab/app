@@ -36,6 +36,10 @@ export type Entitlements = {
   payment_methods?: string[];
   /** The newest payment decision (last 14 days), so the app can tell the customer too. */
   latest_payment?: LatestPayment | null;
+  /** The unpaid invoice that expires first (for the "expires soon" reminder). */
+  open_invoice?: { reference: string; plan_name: string; expires_at: number } | null;
+  /** A payment is waiting to be checked: the app looks more often until it is decided. */
+  pending_payment?: boolean;
   checked_at?: number;
 };
 
@@ -81,6 +85,9 @@ export function sanitizeEntitlements(raw: unknown): Entitlements | null {
     plans: Array.isArray(value.plans) ? value.plans.map(cleanPlan).filter((plan): plan is PlanSummary => !!plan) : [],
     payment_methods: Array.isArray(value.payment_methods) ? value.payment_methods.filter((m: unknown) => typeof m === "string").slice(0, 12) : [],
     latest_payment: cleanLatestPayment(value.latest_payment),
+    open_invoice: value.open_invoice && /^CM-[A-Z0-9]{4}-[A-Z0-9]{6}$/.test(String(value.open_invoice.reference))
+      ? { reference: value.open_invoice.reference, plan_name: String(value.open_invoice.plan_name || "").slice(0, 80), expires_at: num(value.open_invoice.expires_at) } : null,
+    pending_payment: value.pending_payment === true,
     checked_at: num(value.checked_at, Math.floor(Date.now() / 1000)),
   };
 }
@@ -104,6 +111,18 @@ export function renewalDue(value: Entitlements | null, nowSeconds = Math.floor(D
   const left = value.paid_until - nowSeconds;
   if (left <= 0 || left > 7 * 86400) return null;
   return { daysLeft: Math.max(1, Math.ceil(left / 86400)), trial: value.status === "trial", until: value.paid_until };
+}
+
+/** Short plan text for the Home badge: "Fourplay · 23 days", "Free plan", "Unlimited". */
+export function planBadge(value: Entitlements | null, nowSeconds = Math.floor(Date.now() / 1000)): string | null {
+  const e = effectiveEntitlements(value, nowSeconds);
+  if (!e.enabled) return null;
+  if (e.status === "legacy" && !e.paid_until) return "Unlimited";
+  if (e.status === "free") return "Free plan · Upgrade";
+  const name = e.status === "trial" ? "Free trial" : e.plan?.name || "Plan";
+  if (!e.paid_until) return name;
+  const days = Math.max(0, Math.ceil((e.paid_until - nowSeconds) / 86400));
+  return `${name} · ${days} day${days === 1 ? "" : "s"} left`;
 }
 
 /** Which reminder is due now: the same moments Mr. Charm uses (7 days, 2 days, last day; trials skip 7). */

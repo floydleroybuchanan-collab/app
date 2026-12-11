@@ -37,6 +37,7 @@ export default function PayScreen() {
   const [planId, setPlanId] = useState<string | null>(null);
   const [order, setOrder] = useState<Order | null>(null);
   const [txn, setTxn] = useState("");
+  const [discountCode, setDiscountCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   // Picking another way to pay for an invoice that is not paid yet (same reference).
@@ -93,7 +94,7 @@ export default function PayScreen() {
       return null;
     }
     if (!planId) return "Choose a plan first.";
-    const result = await payments({ kind: "create", planId, methodId });
+    const result = await payments({ kind: "create", planId, methodId, discountCode: discountCode.trim() || undefined });
     if (result.error || !result.order) return result.error || "Could not make the invoice. Try again.";
     setOrder(result.order); setTxn(""); setStep("invoice"); void load();
     return null;
@@ -179,6 +180,7 @@ export default function PayScreen() {
                     <Text style={styles.reference} selectable testID="pay-reference">{order.reference}</Text>
                     <View style={styles.facts}>
                       <Fact label="Amount" value={money(order.amount_cents, order.currency)} />
+                      {order.discount_code && order.original_cents != null ? <Fact label="Discount" value={`${order.discount_code} · was ${money(order.original_cents, order.currency)}`} /> : null}
                       <Fact label="Plan" value={`${order.plan_name}, ${order.months} months`} />
                       {order.status === "open" ? <Fact label="Pay within" value={timeLeftText(order.expires_at)} /> : null}
                     </View>
@@ -267,6 +269,10 @@ export default function PayScreen() {
             <>
               <Text style={styles.section}>{changing && order ? `Pay another way for ${order.reference}` : `How will you pay for ${plan?.name}?`}</Text>
               <Text style={styles.note}>{changing && order ? "Your reference and amount stay the same; only the payment details change." : plan ? `${money(plan.price_cents, plan.currency)} for ${plan.months} months. You'll pay outside the app, then an admin confirms it.` : ""}</Text>
+              {changing ? null : (
+                <TextInput value={discountCode} onChangeText={(v) => setDiscountCode(v.toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 24))} placeholder="Discount code (optional)"
+                  autoCapitalize="characters" autoCorrect={false} style={styles.input} testID="pay-discount" />
+              )}
               <View style={styles.grid}>
                 {data.methods.map((m) => (
                   <Option key={m.id} title={m.name} sub={m.kind === "crypto" ? "Crypto transfer" : "Manual transfer, checked by an admin"} icon={m.kind === "crypto" ? "logo-bitcoin" : /cash ?app/i.test(m.name) ? "cash-outline" : /paysend/i.test(m.name) ? "send-outline" : m.kind === "bank" ? "business-outline" : m.kind === "card" ? "card-outline" : "wallet-outline"}
@@ -281,6 +287,17 @@ export default function PayScreen() {
                   <Text style={styles.section}>Your invoices</Text>
                   <View style={styles.grid}>
                     {waiting.map((o) => <Option key={o.reference} title={o.reference} sub={`${o.plan_name} · ${money(o.amount_cents, o.currency)} · ${orderStatusText(o)}`} icon="receipt-outline" onPress={() => openOrder(o)} testID={`pay-order-${o.reference}`} />)}
+                  </View>
+                </>
+              ) : null}
+              {data.orders.some((o) => o.status === "approved") ? (
+                <>
+                  <Text style={styles.section}>Your receipts</Text>
+                  <View style={styles.grid}>
+                    {data.orders.filter((o) => o.status === "approved").slice(0, 6).map((o) => (
+                      <Option key={o.reference} title={o.reference} sub={`${o.plan_name} · ${money(o.amount_cents, o.currency)} · paid${o.decided_at ? " " + new Date(o.decided_at * 1000).toLocaleDateString() : ""}`}
+                        icon="document-text-outline" onPress={() => openOrder(o)} testID={`pay-receipt-${o.reference}`} />
+                    ))}
                   </View>
                 </>
               ) : null}

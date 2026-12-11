@@ -46,7 +46,7 @@ async function loadPlans() {
   const ticket = generation;
   const section = heading("Plans & Lines", "Free tier, 7-day trial, paid plans, reseller lines and gift codes. Owner only.");
   const tabs = el("div", undefined, "bot-tabs");
-  for (const [id, label] of [["overview", "Overview"], ["lines", "Lines"], ["tasks", "To-do"], ["subscriptions", "Subscriptions"], ["plans", "Plans"], ["codes", "Gift codes"], ["recent", "Recent accounts"], ["money", "Money"]]) {
+  for (const [id, label] of [["overview", "Overview"], ["lines", "Lines"], ["tasks", "To-do"], ["subscriptions", "Subscriptions"], ["plans", "Plans"], ["codes", "Gift codes"], ["discounts", "Discounts"], ["messages", "Messages"], ["recent", "Recent accounts"], ["money", "Money"]]) {
     const b = button(label, async () => { plansTab = id; await loadPlans(); });
     b.setAttribute("aria-current", plansTab === id ? "page" : "false");
     if (plansTab === id) b.classList.add("primary");
@@ -54,7 +54,7 @@ async function loadPlans() {
   }
   section.append(tabs);
   const body = el("div"); section.append(body);
-  const views = { overview: plansOverview, lines: plansLines, tasks: plansTasks, subscriptions: plansSubscriptions, plans: plansEdit, codes: plansCodes, recent: plansRecent, money: plansMoney };
+  const views = { overview: plansOverview, lines: plansLines, tasks: plansTasks, subscriptions: plansSubscriptions, plans: plansEdit, codes: plansCodes, discounts: plansDiscounts, messages: plansMessages, recent: plansRecent, money: plansMoney };
   await views[plansTab](body, ticket);
 }
 
@@ -254,7 +254,13 @@ async function subscriptionDetails(s) {
 async function plansEdit(body, ticket) {
   plansCache = null;
   const plans = await plansList(); if (ticket !== generation) return;
-  body.append(el("p", "Changes reach the app's Plans & Upgrade page at its next check. Prices are what customers see; payments are not taken yet.", "help"));
+  body.append(el("p", "Change any plan's name, length, price, devices, what it includes and its Family & Friend invites with Edit. Changes show right away in the app (Plans & Upgrade, Pay for a plan), in Mr. Charm (/plans, /pay) and on new invoices; invoices already made keep their price.", "help"));
+  body.append(button("Add a plan", () => {
+    const b = openDialog("Add a plan", "It starts hidden and switched off. After adding it, use Edit to set its length, price and what it includes, then tick Shown and On.");
+    const f = form(b, async () => { const r = await api("/admin/subscription-plans", "POST", { name: name.value }); plansCache = null; await saved(r.plan.name + " added. Now press Edit on it to finish it."); });
+    const name = field(f, "Plan name", "name", "", "text", { required: true, maxLength: 40 });
+    submit(f, "Add plan");
+  }, "primary"));
   table(body, ["Tier", "Name", "Length", "Price", "Devices", "Profiles", "Includes", "Shown", ""], plans, (p) => [
     p.tier, p.name, p.months ? p.months + " months" : "No end", money(p.price_cents, p.currency), p.connections, p.profiles,
     p.features.map((f) => FEATURE_LABELS[f] || f).join(", ") || "—", p.public && p.active ? "Yes" : "No", button("Edit", () => editPlanDialog(p)),
@@ -436,4 +442,71 @@ function bulkPlanDialog(accounts, plans) {
   const until = field(f, "End date", "until", "", "date");
   const note = field(f, "Note (kept in each account's history)", "note", "Kept from before paid plans", "text", { maxLength: 200 });
   submit(f, "Give tier");
+}
+
+/** Discount codes: percent off for a while, for some or all plans, with an optional limit. */
+async function plansDiscounts(body, ticket) {
+  const [data, plans] = await Promise.all([api("/admin/subscription-discounts"), plansList()]); if (ticket !== generation) return;
+  body.append(el("p", "Customers type the code on the Pay for a plan screen, or send /discount CODE to Mr. Charm. Every code works once per account. The use limit counts unpaid invoices too, and approving checks again, so a code is never paid out twice.", "help"));
+  body.append(button("Make one-time codes", () => {
+    const b = openDialog("One-time discount codes", "Each code works for one payment only. They are shown once: copy them before closing.");
+    const f = form(b, async () => {
+      const picked = plans.filter((p) => boxes[p.id]?.checked).map((p) => p.id);
+      const r = await api("/admin/subscription-discounts", "POST", { one_time: true, count: Number(count.value), prefix: prefix.value, percent: Number(percent.value), days: Number(days.value), plan_ids: picked, note: note.value });
+      const text = r.codes.join("\n");
+      const out = openDialog(r.codes.length + " one-time codes: " + r.percent + "% off until " + date(r.ends_at), "Each works once. Shown only now.");
+      out.append(el("pre", text, "code"), button("Copy all", async () => { try { await navigator.clipboard.writeText(text); message("Codes copied."); } catch { message("Select the codes and copy them manually."); } }, "primary"));
+    });
+    const count = field(f, "How many codes (1 to 200)", "count", 10, "number", { min: 1, max: 200 });
+    const prefix = field(f, "Start of each code (optional, letters)", "prefix", "SAVE", "text", { maxLength: 8 });
+    const percent = field(f, "Percent off (1 to 90)", "percent", 20, "number", { min: 1, max: 90 });
+    const days = field(f, "Lasts how many days", "days", 30, "number", { min: 1, max: 365 });
+    f.append(el("p", "Plans they work on (none ticked = all plans):", "help"));
+    const boxes = {};
+    for (const p of plans.filter((x) => !["free", "legacy"].includes(x.id))) boxes[p.id] = check(f, p.name, "plan_" + p.id, false);
+    const note = field(f, "Note (only you see it)", "note", "", "text", { maxLength: 200 });
+    submit(f, "Make codes");
+  }));
+  body.append(button("New discount code", () => {
+    const b = openDialog("New discount code", "For example SPRING20 for 20% off for 7 days.");
+    const f = form(b, async () => {
+      const picked = plans.filter((p) => boxes[p.id]?.checked).map((p) => p.id);
+      const r = await api("/admin/subscription-discounts", "POST", { code: code.value, percent: Number(percent.value), days: Number(days.value), max_uses: Number(uses.value || 0), plan_ids: picked, note: note.value });
+      await saved(`${r.code} made: ${r.percent}% off until ${date(r.ends_at)}.`);
+    });
+    const code = field(f, "Code", "code", "", "text", { required: true, maxLength: 24, placeholder: "SPRING20" });
+    const percent = field(f, "Percent off (1 to 90)", "percent", 20, "number", { min: 1, max: 90 });
+    const days = field(f, "Lasts how many days", "days", 7, "number", { min: 1, max: 365 });
+    const uses = field(f, "Most paid uses (0 = no limit)", "max_uses", 0, "number", { min: 0, max: 100000 });
+    f.append(el("p", "Plans it works on (none ticked = all plans):", "help"));
+    const boxes = {};
+    for (const p of plans.filter((x) => !["free", "legacy"].includes(x.id))) boxes[p.id] = check(f, p.name, "plan_" + p.id, false);
+    const note = field(f, "Note (only you see it)", "note", "", "text", { maxLength: 200 });
+    submit(f, "Make code");
+  }, "primary"));
+  table(body, ["Code", "Off", "Plans", "Ends", "Used", "Status", ""], data.discounts, (d) => [d.code, d.percent + "%",
+    d.plan_ids.length ? d.plan_ids.map((id) => plans.find((p) => p.id === id)?.name || id).join(", ") : "All plans", date(d.ends_at),
+    d.max_uses ? d.uses + " of " + d.max_uses : String(d.uses), badge(d.active && d.ends_at * 1000 > Date.now() ? "active" : "disabled"),
+    d.active ? button("Switch off", async () => { await api(`/admin/subscription-discounts/${d.code}/disable`, "POST", {}); message(d.code + " switched off."); await loadPlans(); }) : "—"]);
+}
+
+/** Messages to groups of customers through Mr. Charm (owner). Sent a few at a time; customers can send /stopoffers. */
+async function plansMessages(body, ticket) {
+  const data = await api("/admin/subscription-broadcasts"); if (ticket !== generation) return;
+  body.append(el("p", "Send a message through Mr. Charm to a group of customers, for example an upgrade offer to free users or \"renew today\" to plans ending this week. Only customers linked to Mr. Charm get it; " + data.opted_out + " opted out with /stopoffers. At most 3 messages an hour.", "help"));
+  const f = form(body, async () => {
+    const who = data.segments[segment.value], count = data.counts[segment.value];
+    if (!confirm(`Send this to ${count} customer(s) (${who})?`)) return;
+    const r = await api("/admin/subscription-broadcasts", "POST", { segment: segment.value, text: text.value, button: buttonChoice.value });
+    message(`Sending to ${r.total} customer(s). It goes out a few at a time over the next minutes.`); await loadPlans();
+  });
+  const segment = select(f, "Who gets it", "segment", Object.entries(data.segments).map(([k, label]) => [k, label + " (" + (data.counts[k] || 0) + ")"]), "free");
+  const label = el("label", "Message (5 to 1500 characters)"), text = el("textarea"); text.rows = 6; text.maxLength = 1500; text.required = true;
+  text.placeholder = "This week only: 20% off any plan with code SPRING20. Tap below to pick a plan."; label.append(text); f.append(label);
+  const buttonChoice = select(f, "Button under the message", "button", Object.entries(data.buttons), "plans");
+  submit(f, "Send message");
+  body.append(el("h2", "Sent messages"));
+  table(body, ["When", "To", "Message", "Progress", ""], data.broadcasts, (b) => [date(b.created_at), data.segments[b.segment] || b.segment, cell(b.text.slice(0, 80) + (b.text.length > 80 ? "…" : ""), data.buttons[b.button] || ""),
+    `${b.sent} sent · ${b.failed} not reachable · of ${b.total}` + (b.status === "sending" ? " (sending)" : b.status === "canceled" ? " (stopped)" : ""),
+    b.status === "sending" ? button("Stop", async () => { await api(`/admin/subscription-broadcasts/${b.id}/cancel`, "POST", {}); message("Stopped."); await loadPlans(); }, "danger") : "—"]);
 }

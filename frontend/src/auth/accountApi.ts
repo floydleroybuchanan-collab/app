@@ -209,8 +209,8 @@ export function telegramLinkRequest(token: string, create: boolean): Promise<Acc
 export function listOrdersRequest(token: string): Promise<AccountApiResult> {
   return accountRequest("/orders", { method: "GET" }, token);
 }
-export function createOrderRequest(token: string, planId: string, methodId: string): Promise<AccountApiResult> {
-  return accountRequest("/orders", { method: "POST", body: JSON.stringify({ plan_id: planId, method_id: methodId }) }, token);
+export function createOrderRequest(token: string, planId: string, methodId: string, discountCode?: string): Promise<AccountApiResult> {
+  return accountRequest("/orders", { method: "POST", body: JSON.stringify({ plan_id: planId, method_id: methodId, ...(discountCode ? { discount_code: discountCode } : {}) }) }, token);
 }
 export function markOrderPaidRequest(token: string, reference: string, txnId: string): Promise<AccountApiResult> {
   return accountRequest(`/orders/${encodeURIComponent(reference)}/paid`, { method: "POST", body: JSON.stringify({ txn_id: txnId.trim() }) }, token);

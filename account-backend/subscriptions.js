@@ -13,6 +13,8 @@ import { lastReminders, remindNow } from "./reminders.js";
 import { grantReferralInvites } from "./plan-referrals.js";
 import { pdfResponse, renderTablePdf } from "./report-pdf.js";
 import { publishCommands } from "./bot-payments.js";
+import { discountsAdmin } from "./discounts.js";
+import { broadcastsAdmin } from "./growth.js";
 
 const DAY = 86400;
 // supplied_channels: the paid channels (own line or shared sources).
@@ -275,6 +277,8 @@ export async function entitlements(env, user) {
     plans: await publicPlans(env),
     payment_methods: await paymentMethodNames(env),
     latest_payment: await latestPayment(env, user.id, at),
+    open_invoice: await first(env, "SELECT reference,plan_name,expires_at FROM sub_orders WHERE user_id=?1 AND status='open' AND expires_at>?2 ORDER BY expires_at LIMIT 1", [user.id, at]).catch(() => null),
+    pending_payment: !!(await first(env, "SELECT 1 AS x FROM sub_orders WHERE user_id=?1 AND status='submitted' LIMIT 1", [user.id]).catch(() => null)),
     checked_at: at,
   };
 }
@@ -617,6 +621,27 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
   }
   // Recent accounts: everyone created in the last N days (who made them, their old end date,
   // their plan now), as a list or a spreadsheet; then give a tier to the ones the owner picks.
+  // Messages to groups of customers through Mr. Charm (owner).
+  if (path.startsWith("/admin/subscription-broadcasts")) {
+    const result = await broadcastsAdmin(env, path, method, method === "GET" || path.endsWith("/cancel") ? {} : await safeJson(request), auth.user.id);
+    if (result) { if (method !== "GET") await done("broadcast_" + (path.endsWith("/cancel") ? "canceled" : "sent"), null, { id: result.id, total: result.total }); return json({ success: true, ...result }, method === "POST" && !path.endsWith("/cancel") ? 201 : 200); }
+  }
+  // Discount codes (owner).
+  if (path.startsWith("/admin/subscription-discounts")) {
+    const result = await discountsAdmin(env, path, method, method === "GET" || path.endsWith("/disable") ? {} : await safeJson(request), auth.user.id);
+    if (result) { if (method !== "GET") await done("discount_" + (path.endsWith("/disable") ? "disabled" : "created"), null, result); return json({ success: true, ...result }, method === "POST" && !path.endsWith("/disable") ? 201 : 200); }
+  }
+  // A new plan (package). It starts hidden and off: set it up, then show it.
+  if (path === "/admin/subscription-plans" && method === "POST") {
+    const body = await safeJson(request);
+    const name = String(body.name || "").trim();
+    if (!name || name.length > 40) fail("Plan names need 1–40 characters.");
+    const top = Number((await first(env, "SELECT MAX(tier) AS t FROM sub_plans WHERE tier<99"))?.t || 0);
+    const id = "plan" + Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, "0")).join("");
+    await run(env, `INSERT INTO sub_plans(id,name,tier,months,price_cents,currency,connections,profiles,features,public,active,updated_at) VALUES(?1,?2,?3,1,0,'USD',1,1,'["supplied_channels","vod","multiview"]',0,0,?4)`, [id, name, top + 1, at]);
+    await done("subscription_plan_added", null, { plan: id, name });
+    return json({ success: true, plan: await getPlan(env, id) }, 201);
+  }
   // Puts Mr. Charm's command menus in Telegram (customers, admins, owner, group).
   if (path === "/admin/subscription-bot-commands" && method === "POST") {
     const result = await publishCommands(env);

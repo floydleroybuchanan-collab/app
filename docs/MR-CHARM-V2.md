@@ -28,11 +28,13 @@ works once, for 15 minutes. An account is linked to one Telegram user at a time.
 | /redeem CODE | Use a gift code |
 | /friends | Family & Friend invites: available, months each, use-by date, friends using one |
 | /friendcode | Make a FRIEND- code for one friend |
+| /discount CODE (or /pay CODE) | Use a discount code on the next invoice |
+| /stopoffers, /startoffers | Stop or restart offers and announcements (plan reminders still come) |
 | a photo (screenshot) | Payment proof (reference in the caption, or after "I've paid") |
 | `CM-XXXX-XXXXXX TXN123` | The transaction ID as text |
 
 Buttons on invoices: I've paid (send proof), Pay another way, Cancel, Download invoice, WhatsApp, Telegram.
-Renewal reminders (7 days, 2 days, last day) have **Renew now** and **My plan** buttons.
+Renewal reminders (7 days, 2 days, last day) have **Renew now** and **My plan** buttons. An unpaid invoice gets one reminder in its last 6 hours.
 A confirmed payment has **Download receipt** and **My plan**; a rejected one has **Pay again** and **Message us**.
 
 ## Admins who check payments (private chat; owner too)
@@ -45,6 +47,7 @@ A confirmed payment has **Download receipt** and **My plan**; a rejected one has
 | /lookup USER | Account, plan, end date, devices, Mr. Charm link, recent invoices (amounts: owner only) |
 | /expiring | Plans ending in the next 7 days (owner gets Remind buttons) |
 | /stats | Paid, trial, unlimited, free; payments waiting; unpaid invoices; ending this week |
+| /history USER | The last 20 things that happened on an account (amounts: owner only) |
 | /grant USER PLAN [MONTHS] | Adds plan time (no payment recorded, earns no invites) |
 | /adminhelp | This list for your role |
 
@@ -59,6 +62,7 @@ A confirmed payment has **Download receipt** and **My plan**; a rejected one has
 | /money | Money this month and last month, by way of paying |
 | /methods | Ways to pay and whether they are on / have details |
 | /giftcode PLAN [MONTHS] [COUNT] | Make up to 10 gift codes (more in the panel); shown once |
+| /summary | The daily summary now (it also arrives every morning, at DAILY_SUMMARY_HOUR_UTC, default 13:00 UTC) |
 
 Only the owner ever sees money amounts (in Telegram and in the panel).
 

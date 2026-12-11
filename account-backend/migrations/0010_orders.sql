@@ -41,6 +41,11 @@ CREATE TABLE IF NOT EXISTS sub_orders (
  method_instructions TEXT NOT NULL DEFAULT '',
  -- Random key in the private download link of the invoice copy (PDF, PNG, ...).
  download_key TEXT,
+ -- A discount code used on this invoice and the price before it.
+ discount_code TEXT,
+ original_cents INTEGER,
+ -- When the "your invoice expires soon" reminder went out.
+ nudged_at INTEGER,
  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN('open','submitted','approved','rejected','expired','canceled','reversed')),
  txn_id TEXT,
  txn_key TEXT,
@@ -119,6 +124,43 @@ CREATE TABLE IF NOT EXISTS bot_link_codes (
  expires_at INTEGER NOT NULL,
  used_at INTEGER
 );
+
+-- Discount codes: percent off, between two dates, for some or all plans, limited uses.
+CREATE TABLE IF NOT EXISTS sub_discounts (
+ code TEXT PRIMARY KEY,
+ percent INTEGER NOT NULL CHECK(percent BETWEEN 1 AND 90),
+ plan_ids TEXT NOT NULL DEFAULT '[]',
+ starts_at INTEGER NOT NULL,
+ ends_at INTEGER NOT NULL,
+ max_uses INTEGER NOT NULL DEFAULT 0,
+ uses INTEGER NOT NULL DEFAULT 0,
+ active INTEGER NOT NULL DEFAULT 1,
+ note TEXT NOT NULL DEFAULT '',
+ created_by TEXT,
+ created_at INTEGER NOT NULL
+);
+
+-- Messages to groups of customers through Mr. Charm, sent a few at a time.
+CREATE TABLE IF NOT EXISTS sub_broadcasts (
+ id TEXT PRIMARY KEY,
+ segment TEXT NOT NULL,
+ text TEXT NOT NULL,
+ button TEXT NOT NULL DEFAULT 'none',
+ created_by TEXT,
+ created_at INTEGER NOT NULL,
+ total INTEGER NOT NULL DEFAULT 0,
+ sent INTEGER NOT NULL DEFAULT 0,
+ failed INTEGER NOT NULL DEFAULT 0,
+ status TEXT NOT NULL DEFAULT 'sending' CHECK(status IN('sending','done','canceled'))
+);
+CREATE TABLE IF NOT EXISTS sub_broadcast_queue (
+ broadcast_id TEXT NOT NULL,
+ telegram_id TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN('queued','sent','failed')),
+ PRIMARY KEY(broadcast_id, telegram_id)
+);
+-- People who sent /stopoffers (offers and announcements; plan reminders still come).
+CREATE TABLE IF NOT EXISTS sub_optout (telegram_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
 
 -- Admins who may approve or reject payments.
 ALTER TABLE admin_profiles ADD COLUMN can_approve_payments INTEGER NOT NULL DEFAULT 0 CHECK (can_approve_payments IN (0,1));

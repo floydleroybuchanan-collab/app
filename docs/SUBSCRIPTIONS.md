@@ -246,3 +246,22 @@ installed (they cannot be changed remotely): for those, choose Soft or Strict in
 Plans & Lines → Lines → Add a free-tier line → M3U, playlist
 `https://dearbulut.github.io/iptv/playlists/country/us.m3u`. The guide address can be left empty: it is
 read from the playlist (`https://dearbulut.github.io/iptv/epg/us.xml.gz`). Edit or replace the line any time.
+
+## Growth tools
+- **Plans:** Plans & Lines → Plans → Edit changes any plan (name, length, price, devices, profiles, what it
+  includes, invites). **Add a plan** makes a new package, hidden and off until you finish it. Changes show at
+  once in the app, Mr. Charm and new invoices; existing invoices keep their price.
+- **Gift codes** = plan time (no payment step). **Discount codes** = money off an invoice.
+- **Discounts tab:** a shared code you name (SPRING20) with an optional total limit, or **one-time codes**
+  generated for you (each works once, shown once with Copy all). Every code works once per account; the
+  limit counts unpaid and being-checked invoices too; approval checks again so a code is never paid twice.
+  Customers enter codes on Pay for a plan, or /discount CODE in Mr. Charm.
+- **Messages tab:** send through Mr. Charm to Free, Trial, Paid, Ending within 7 days, Paid before but now
+  free, Unlimited, or Everyone linked. Optional button (See plans, Renew, My plan). Sent a few at a time,
+  at most 3 messages an hour, can be stopped; customers can send /stopoffers.
+- **Owner daily summary** in Mr. Charm every morning (DAILY_SUMMARY_HOUR_UTC, default 13:00 UTC), /summary any time.
+- **Invoice nudge:** one Mr. Charm message and one in-app popup in an unpaid invoice's last 6 hours.
+- **App:** plan badge on Home, Your receipts on Pay for a plan, and while a payment is being checked the app
+  looks every 2 minutes so the result pops up quickly. (True phone push notifications need a Firebase
+  account; Mr. Charm's Telegram messages already arrive instantly.)
+- **Users page:** a Mr. Charm column (Linked / Not linked).

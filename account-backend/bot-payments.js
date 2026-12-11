@@ -28,6 +28,7 @@ import { remindNow } from "./reminders.js";
 import { createPlanReferral, planReferralSummary } from "./plan-referrals.js";
 import { contactLinks } from "./app-controls.js";
 import { redeemLinkCode } from "./bot-link.js";
+import { dailySummaryText, historyText, setOptOut } from "./growth.js";
 import { now, q, rows, settings } from "./bot-store.js";
 
 const DAY = 86400;
@@ -35,18 +36,19 @@ const DAY = 86400;
 // Commands, by who may use them (also used for Telegram's command menu and the group privacy reply).
 export const CUSTOMER_COMMANDS = [
   ["plan", "My plan, what it includes and when it ends"], ["pay", "Pay for a plan (get an invoice)"], ["renew", "Renew my current plan"],
-  ["myinvoices", "My invoices and receipts"], ["friends", "My Family & Friend invites"], ["friendcode", "Make a code for a friend"],
+  ["myinvoices", "My invoices and receipts"], ["discount", "Use a discount code: /discount CODE"], ["friends", "My Family & Friend invites"], ["friendcode", "Make a code for a friend"],
   ["redeem", "Use a gift code"], ["plans", "Plans and prices"], ["contact", "Message the owner directly"], ["link", "Link my app account"],
+  ["stopoffers", "Stop offers and announcements"], ["startoffers", "Get offers and announcements again"],
 ];
 export const ADMIN_COMMANDS = [
   ["orders", "Payments waiting to be checked"], ["approve", "Approve a payment: /approve REF"], ["reject", "Reject a payment: /reject REF reason"],
   ["reopen", "Reopen a rejected payment"], ["lookup", "Look up an account: /lookup USER"], ["expiring", "Plans ending this week"],
-  ["stats", "Accounts and payments at a glance"], ["grant", "Give a plan: /grant USER PLAN [MONTHS]"], ["adminhelp", "All admin commands"],
+  ["stats", "Accounts and payments at a glance"], ["history", "Everything on an account: /history USER"], ["grant", "Give a plan: /grant USER PLAN [MONTHS]"], ["adminhelp", "All admin commands"],
 ];
 export const OWNER_COMMANDS = [
   ["reverse", "Reverse an approved payment"], ["setplan", "Set plan and end date: /setplan USER PLAN YYYY-MM-DD"], ["endplan", "End a plan now"],
   ["unlimited", "Make an account unlimited"], ["remind", "Send a renewal reminder now"], ["money", "Money this month and last"],
-  ["methods", "Ways to pay and whether they are on"], ["giftcode", "Make gift codes: /giftcode PLAN [MONTHS] [COUNT]"],
+  ["methods", "Ways to pay and whether they are on"], ["giftcode", "Make gift codes: /giftcode PLAN [MONTHS] [COUNT]"], ["summary", "Today's summary now"],
 ];
 const PRIVATE = new Set([...CUSTOMER_COMMANDS, ...ADMIN_COMMANDS, ...OWNER_COMMANDS].map(([c]) => c).concat(["myplan", "cancelinvoice"]).filter((c) => c !== "plans" && c !== "contact"));
 /** A command that must not be used in the group (account or money details). */
@@ -63,7 +65,7 @@ const daysLeft = (at) => Math.max(0, Math.ceil((Number(at) - now()) / DAY));
 
 async function state(env, id) {
   const c = await q(env, "SELECT * FROM bot_conversations WHERE telegram_id=?1", id).first();
-  if (!c || !["pay_proof", "pay_reject"].includes(c.state) || now() - c.updated_at > 3600) return null;
+  if (!c || !["pay_proof", "pay_reject", "pay_discount"].includes(c.state) || now() - c.updated_at > 3600) return null;
   try { return { state: c.state, ...JSON.parse(c.json) }; } catch { return null; }
 }
 async function remember(env, id, name, data) {
@@ -136,7 +138,7 @@ async function chooseMethod(env, chat, planId, changeRef = null) {
 }
 
 function invoiceText(o, method) {
-  return `Your invoice ${o.reference}\n\nPlan: ${o.plan_name}, ${o.months} months\nAmount: ${money(o.amount_cents, o.currency)}\nPay with: ${o.method_name}` +
+  return `Your invoice ${o.reference}\n\nPlan: ${o.plan_name}, ${o.months} months\nAmount: ${money(o.amount_cents, o.currency)}${o.discount_code ? ` (discount ${o.discount_code}, was ${money(o.original_cents, o.currency)})` : ""}\nPay with: ${o.method_name}` +
     (method?.details ? `\nPay to: ${method.details}` : "") + (method?.instructions ? `\n\n${method.instructions}` : "") +
     `\n\nPut ${o.reference} in the payment note. Pay within 48 hours (until ${date(o.expires_at)}).\n\nAfter paying, send the screenshot here as a photo, or type the transaction ID. An admin checks the money arrived, then your plan starts.`;
 }
@@ -263,6 +265,11 @@ async function staffCommand(env, chat, approver, text) {
     case "lookup": return args[0] ? lookup(env, chat, approver, args[0]) : say(env, chat, "Use /lookup USERNAME (or email)");
     case "expiring": return expiring(env, chat, approver);
     case "stats": return stats(env, chat);
+    case "history": {
+      const u = args[0] ? await findCustomer(env, args[0]) : null;
+      return u ? say(env, chat, await historyText(env, u, owner)) : say(env, chat, "Use /history USERNAME (or email)");
+    }
+    case "summary": return owner ? say(env, chat, await dailySummaryText(env)) : ownerOnly();
     case "grant": {
       const [username, planArg, monthsArg] = args;
       if (!username || !planArg) return say(env, chat, "Use /grant USERNAME PLAN [MONTHS], for example /grant jasmine77 tier3 or /grant jasmine77 3 9");
@@ -403,7 +410,13 @@ export async function paymentUpdate(env, id, update, message, text, callback, pr
         const e = await entitlements(env, user);
         if (e.status === "active" && e.plan?.id) await chooseMethod(env, id, e.plan.id); else await choosePlan(env, id);
       } else if (parts[0] === "buy" && parts[1] === "p") await chooseMethod(env, id, parts[2]);
-      else if (parts[0] === "buy" && parts[1] === "m") await sendInvoice(env, id, withUrl(env, await createOrder(env, user, { plan_id: parts[2], method_id: parts.slice(3).join(":") })));
+      else if (parts[0] === "buy" && parts[1] === "m") {
+        // A discount code sent with /pay CODE (or /discount CODE) applies to this invoice.
+        const st = await state(env, id);
+        const order = await createOrder(env, user, { plan_id: parts[2], method_id: parts.slice(3).join(":"), ...(st?.state === "pay_discount" ? { discount_code: st.code } : {}) });
+        if (st?.state === "pay_discount") await forget(env, id);
+        await sendInvoice(env, id, withUrl(env, order));
+      }
       else if (data === "inv:list") await listInvoices(env, id, user);
       else if (parts[0] === "inv") {
         const ref = parts[2];
@@ -459,18 +472,30 @@ export async function paymentUpdate(env, id, update, message, text, callback, pr
     if (approver && await staffCommand(env, id, approver, text) !== null) return true;
     const [word, ...args] = text.trim().split(/\s+/);
     const command = word.toLowerCase().replace(/@\w+$/, "").slice(1);
-    if (["orders", "approve", "reject", "reopen", "lookup", "expiring", "stats", "grant", "adminhelp", ...OWNER_COMMANDS.map(([c]) => c)].includes(command)) {
+    if (command === "stopoffers" || command === "startoffers") {
+      await setOptOut(env, id, command === "stopoffers");
+      await say(env, id, command === "stopoffers" ? "Done. You won't get offers or announcements from Mr. Charm. Plan reminders and payment updates still come. Send /startoffers to get them again." : "Done. You'll get offers and announcements again.");
+      return true;
+    }
+    if (["orders", "approve", "reject", "reopen", "lookup", "expiring", "stats", "history", "grant", "adminhelp", ...OWNER_COMMANDS.map(([c]) => c)].includes(command)) {
       await say(env, id, "That command is for Charming MediaLab admins."); return true;
     }
     if (command === "plans") { await showPlans(env, id, !!(await linkedUser(env, id))); return true; }
     if (command === "contact") { await sendContact(env, id); return true; }
     if (command === "link") { await say(env, id, "To link your app account: in the app open Settings, then Account, then \"Link Mr. Charm\", and scan the code (TV) or tap the button (phone)."); return true; }
-    if (!["plan", "myplan", "pay", "renew", "myinvoices", "cancelinvoice", "redeem", "friends", "friendcode"].includes(command)) return false;
+    if (!["plan", "myplan", "pay", "renew", "myinvoices", "cancelinvoice", "redeem", "friends", "friendcode", "discount"].includes(command)) return false;
     const user = await linkedUser(env, id);
     if (!user) { await say(env, id, NOT_LINKED); return true; }
     try {
       if (command === "plan" || command === "myplan") await showPlan(env, id, user);
-      else if (command === "pay") await choosePlan(env, id);
+      else if (command === "pay" || command === "discount") {
+        if (args.length) {
+          const code = args.join("").toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 24);
+          await remember(env, id, "pay_discount", { code });
+          await say(env, id, `Discount code ${code} will be used on your next invoice (if it's valid for the plan you pick).`);
+        }
+        await choosePlan(env, id);
+      }
       else if (command === "renew") {
         const e = await entitlements(env, user);
         if (e.status === "active" && e.plan?.id) await chooseMethod(env, id, e.plan.id); else await choosePlan(env, id);

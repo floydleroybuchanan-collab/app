@@ -6,6 +6,7 @@ import { buildReferralSummary, createReferralInvitation, deleteReferralHistory, 
 import { invoiceDownload, ordersRoute, sweepOrders } from "./orders.js";
 import { accountTimeEnded } from "./subscriptions.js";
 import { sendRenewalReminders } from "./reminders.js";
+import { processBroadcasts, sendDailySummary, sendInvoiceNudges } from "./growth.js";
 import { createPlanReferral, hidePlanReferral, planReferralSummary } from "./plan-referrals.js";
 import { createLinkCode, linkStatus } from "./bot-link.js";
 import { entitlements, openSignup, redeemCode, startTrial, subscriptionSources, subscriptionsEnabled, sweepSubscriptions } from "./subscriptions.js";
@@ -170,6 +171,9 @@ export default {
     ctx.waitUntil(sweepSubscriptions(env));
     ctx.waitUntil(sweepOrders(env));
     ctx.waitUntil(sendRenewalReminders(env));
+    ctx.waitUntil(sendInvoiceNudges(env));
+    ctx.waitUntil(sendDailySummary(env));
+    ctx.waitUntil(processBroadcasts(env));
   },
 };
 

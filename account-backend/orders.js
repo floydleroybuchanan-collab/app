@@ -18,6 +18,7 @@ import { applyTime, entitlements, getPlan, publicPlans, recordPayment, removeTim
 import { telegram } from "./bot-telegram.js";
 import { settings } from "./bot-store.js";
 import { contactLinks } from "./app-controls.js";
+import { checkDiscount, checkDiscountAtApproval, discounted, useDiscount } from "./discounts.js";
 import { FORMATS, invoiceModel, renderInvoice } from "./invoice-docs.js";
 import { grantReferralInvites, revokeReferralInvites } from "./plan-referrals.js";
 
@@ -96,6 +97,7 @@ export function publicOrder(o) {
     status: o.status, txn_id: o.txn_id || null, created_at: Number(o.created_at), expires_at: Number(o.expires_at),
     submitted_at: o.submitted_at === null ? null : Number(o.submitted_at), decided_at: o.decided_at === null ? null : Number(o.decided_at),
     decision_note: ["rejected", "reversed"].includes(o.status) ? o.decision_note : "",
+    discount_code: o.discount_code || null, original_cents: o.original_cents === null || o.original_cents === undefined ? null : Number(o.original_cents),
     // Private link to download a copy (PDF, PNG, SVG, web page, text); add ".pdf" etc. for one file.
     download_path: o.download_key ? `/invoice/${o.reference}/${o.download_key}` : null,
   };
@@ -136,9 +138,12 @@ export async function createOrder(env, user, body) {
   if (!method) fail("Choose a way to pay.", 400, "bad_method");
   const ent = await entitlements(env, user);
   if (ent.status === "legacy" && ent.paid_until === null) fail("Your account already has unlimited access.", 409, "unlimited");
+  // A discount code (optional): checked now, counted when the invoice is approved.
+  const discount = body?.discount_code ? await checkDiscount(env, body.discount_code, plan.id, user.id) : null;
+  const price = discount ? discounted(plan.price_cents, discount.percent) : plan.price_cents;
   await run(env, "UPDATE sub_orders SET status='expired' WHERE user_id=?1 AND status='open' AND expires_at<=?2", [user.id, at]);
   // Asking twice for the same plan and method gives the same invoice back.
-  const same = await first(env, "SELECT * FROM sub_orders WHERE user_id=?1 AND status='open' AND plan_id=?2 AND method_id=?3", [user.id, plan.id, method.id]);
+  const same = await first(env, "SELECT * FROM sub_orders WHERE user_id=?1 AND status='open' AND plan_id=?2 AND method_id=?3 AND COALESCE(discount_code,'')=?4", [user.id, plan.id, method.id, discount?.code || ""]);
   if (same) return publicOrder(same);
   const active = await first(env, "SELECT COUNT(*) AS count FROM sub_orders WHERE user_id=?1 AND status IN('open','submitted')", [user.id]);
   if (Number(active?.count || 0) >= MAX_ACTIVE_ORDERS) fail("You already have invoices waiting. Pay or cancel one first.", 429, "too_many_orders");
@@ -149,11 +154,12 @@ export async function createOrder(env, user, body) {
     const reference = `CM-${code}-${invoiceCode()}`;
     const id = crypto.randomUUID();
     const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-    const result = await run(env, `INSERT OR IGNORE INTO sub_orders(id,reference,user_id,plan_id,plan_name,months,amount_cents,currency,method_id,method_name,method_details,method_instructions,download_key,status,created_at,expires_at)
-      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'open',?14,?15)`,
-    [id, reference, user.id, plan.id, plan.name, plan.months, plan.price_cents, plan.currency || "USD", method.id, method.name, method.details || "", method.instructions || "", key, at, at + orderHours(env) * HOUR]);
+    const result = await run(env, `INSERT OR IGNORE INTO sub_orders(id,reference,user_id,plan_id,plan_name,months,amount_cents,currency,method_id,method_name,method_details,method_instructions,download_key,status,created_at,expires_at,discount_code,original_cents)
+      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'open',?14,?15,?16,?17)`,
+    [id, reference, user.id, plan.id, plan.name, plan.months, price, plan.currency || "USD", method.id, method.name, method.details || "", method.instructions || "", key, at, at + orderHours(env) * HOUR,
+      discount?.code || null, discount ? plan.price_cents : null]);
     if (changed(result)) {
-      await event(env, user.id, user.id, "order_created", { reference, plan: plan.id, amount_cents: plan.price_cents, method: method.id });
+      await event(env, user.id, user.id, "order_created", { reference, plan: plan.id, amount_cents: price, method: method.id, discount: discount?.code || null });
       return publicOrder(await first(env, "SELECT * FROM sub_orders WHERE id=?1", [id]));
     }
   }
@@ -242,6 +248,8 @@ export async function approveOrder(env, reference, actor, body = {}) {
   const order = await orderByRef(env, reference);
   if (!order) fail("Invoice not found.", 404, "no_order");
   const at = now(), note = String(body.note || "").trim().slice(0, 300);
+  // A discount code is paid out once per account and never past its limit.
+  await checkDiscountAtApproval(env, order);
   // Claim it first so two people approving at once add the time only once.
   const claimed = await run(env, "UPDATE sub_orders SET status='approved',decided_at=?2,decided_by=?3,decision_note=?4 WHERE id=?1 AND status IN('open','submitted','expired')",
     [order.id, at, actor, note]);
@@ -255,6 +263,7 @@ export async function approveOrder(env, reference, actor, body = {}) {
   }
   await recordPayment(env, { provider: "manual:" + order.method_id, provider_ref: order.reference, user_id: order.user_id, plan_id: order.plan_id,
     amount_cents: order.amount_cents, currency: order.currency, status: "paid" });
+  await useDiscount(env, order.discount_code);
   // 12-month and 2-year plans earn Family & Friend invites.
   await grantReferralInvites(env, order.user_id, order.plan_id, order.months, order.reference, result.paid_until);
   await event(env, order.user_id, actor, "order_approved", { reference: order.reference, note });
@@ -326,7 +335,7 @@ export async function sweepOrders(env) {
  * customer, tier, length, status and proof, but never what was paid.
  */
 export function hideMoney(o) {
-  const { amount_cents, currency, download_path, ...rest } = o; // eslint-disable-line no-unused-vars
+  const { amount_cents, currency, download_path, original_cents, ...rest } = o; // eslint-disable-line no-unused-vars
   return { ...rest, amount_hidden: true };
 }
 

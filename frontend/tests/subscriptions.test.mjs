@@ -111,3 +111,19 @@ test("a required update pops up as soon as playback ends, everywhere, and cannot
   assert.match(notice, /required \? null/, "no Later button");
   assert.match(notice, /if \(!required\) setOpen\(false\)/, "Back and the download button cannot close it");
 });
+
+test("Home plan badge, invoice-expiring popup, faster checks while a payment is checked, receipts, discount box", async () => {
+  const t = 1_800_000_000;
+  const e = (v) => ent.sanitizeEntitlements({ enabled: true, checked_at: t, features: ["vod"], ...v });
+  assert.equal(ent.planBadge(e({ status: "active", plan: { id: "tier3", name: "Fourplay", tier: 3 }, paid_until: t + 23 * 86400 }), t), "Fourplay · 23 days left");
+  assert.equal(ent.planBadge(e({ status: "free", features: [] }), t), "Free plan · Upgrade");
+  assert.equal(ent.planBadge(e({ status: "legacy", paid_until: null }), t), "Unlimited");
+  assert.equal(ent.planBadge(ent.sanitizeEntitlements({ enabled: false }), t), null, "nothing while paid plans are off");
+  const withInvoice = e({ status: "free", open_invoice: { reference: "CM-JK7Q-4F2XAB", plan_name: "Fourplay", expires_at: t + 3600 }, pending_payment: true });
+  assert.equal(withInvoice.open_invoice.reference, "CM-JK7Q-4F2XAB"); assert.equal(withInvoice.pending_payment, true);
+  assert.equal(e({ open_invoice: { reference: "nope" } }).open_invoice, null);
+  const notices = await text("src/components/AccountNotices.tsx"), auth = await text("src/auth/AuthContext.tsx"), home = await text("app/(tabs)/index.tsx"), pay = await text("app/pay.tsx");
+  assert.match(notices, /INVOICE EXPIRES SOON/);
+  assert.match(auth, /entitlements\.pending_payment/); assert.match(auth, /120_000/);
+  assert.match(home, /home-plan-badge/); assert.match(pay, /Your receipts/); assert.match(pay, /Discount code \(optional\)/);
+});

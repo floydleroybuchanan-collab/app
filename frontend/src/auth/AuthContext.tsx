@@ -38,7 +38,7 @@ import { sanitizeOrder, sanitizeOrdersPayload, type Order, type OrdersPayload } 
 /** Pay for a plan: one call shape for the screen. */
 export type PaymentAction =
   | { kind: "list" }
-  | { kind: "create"; planId: string; methodId: string }
+  | { kind: "create"; planId: string; methodId: string; discountCode?: string }
   | { kind: "paid"; reference: string; txnId: string }
   | { kind: "method"; reference: string; methodId: string }
   | { kind: "cancel"; reference: string };
@@ -394,6 +394,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return null;
   }, [applyEntitlements, refreshContent]);
 
+  // While a payment waits to be checked, look every 2 minutes (app open) so the result shows quickly.
+  useEffect(() => {
+    if (status !== "signed_in" || !entitlements.enabled || !entitlements.pending_payment) return;
+    const timer = setInterval(() => {
+      const token = tokenRef.current;
+      if (token && AppState.currentState === "active") void loadEntitlements(token);
+    }, 120_000);
+    return () => clearInterval(timer);
+  }, [entitlements.enabled, entitlements.pending_payment, loadEntitlements, status]);
+
   const lastApprovalRef = useRef<number | null>(null);
   const telegramLink = useCallback(async (create: boolean) => {
     const token = tokenRef.current;
@@ -411,7 +421,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const token = tokenRef.current;
     if (!token) return { payload: null, order: null, error: "Please sign in again." };
     const result = action.kind === "list" ? await listOrdersRequest(token)
-      : action.kind === "create" ? await createOrderRequest(token, action.planId, action.methodId)
+      : action.kind === "create" ? await createOrderRequest(token, action.planId, action.methodId, action.discountCode)
       : action.kind === "paid" ? await markOrderPaidRequest(token, action.reference, action.txnId)
       : action.kind === "method" ? await changeOrderMethodRequest(token, action.reference, action.methodId)
       : await cancelOrderRequest(token, action.reference);

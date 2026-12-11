@@ -61,6 +61,9 @@ const RESPONSES = {
   "/admin/subscription-codes": { success: true, codes: [{ code_hash: "a".repeat(64), hint: "ABCD", plan_id: "tier1", months: 3, status: "unused", note: "x", created_at: 1800000000 }] },
   "/admin/subscription-money": { success: true, since: 1790000000, rows: [{ month: "2026-12", method: "Skrill", currency: "USD", status: "paid", count: 2, cents: 7700 }, { month: "2026-12", method: "Revolut", currency: "USD", status: "refunded", count: 1, cents: 2100 }] },
   "/admin/subscriptions/u1/remind": { success: true, delivered: false },
+  "/admin/subscription-discounts": { success: true, discounts: [{ code: "SPRING20", percent: 20, plan_ids: [], ends_at: 1900000000, uses: 2, max_uses: 50, active: true }] },
+  "/admin/subscription-broadcasts": { success: true, segments: { free: "Free plan", paid: "Paid plans" }, buttons: { none: "No button", plans: "See plans" }, counts: { free: 12, paid: 3 }, opted_out: 1,
+    broadcasts: [{ id: "00000000-0000-4000-8000-000000000001", segment: "free", text: "Spring offer", button: "plans", created_at: 1800000000, total: 12, sent: 5, failed: 1, status: "sending" }] },
   "/admin/subscription-payments": { success: true, page: 1, pages: 2, total: 33, page_size: 30, payments: [{ date: 1800000000, customer: "jake", email: "j@x.test", plan: "Just Friends", paid_with: "Skrill", reference: "CM-JK7Q-4F2XAB", amount_cents: 2100, currency: "USD", status: "paid" }] },
   "/admin/subscription-recent": { success: true, days: 60, accounts: [{ id: "u1", username: "jake", email: "j@x.test", created_at: 1800000000, created_by: "owner", old_end: 1900000000, account_status: "active", on_telegram: true, plan: { status: "free", name: "Breadcrumbs", paid_until: null } }] },
   "/admin/subscription-bulk": { success: true, results: [{ id: "u1", username: "jake", ok: true, paid_until: 1900000000 }] },
@@ -70,13 +73,13 @@ const RESPONSES = {
 test("every Plans & Lines tab renders and its buttons open working dialogs", async () => {
   const h = harness(RESPONSES);
   const { context, byId } = h;
-  for (const tab of ["overview", "lines", "tasks", "subscriptions", "plans", "codes", "recent", "money"]) {
+  for (const tab of ["overview", "lines", "tasks", "subscriptions", "plans", "codes", "discounts", "messages", "recent", "money"]) {
     vm.runInContext(`plansTab=${JSON.stringify(tab)}`, context);
     await vm.runInContext("loadPlans()", context);
     const text = byId("content").textContent;
     assert.ok(text.includes("Plans & Lines"), tab);
     // Click every button on the page (except tab switches, re-render, deletes and plan endings); each must work.
-    const buttons = byId("content").all().filter((n) => n.tagName === "button" && !["Overview", "Lines", "To-do", "Subscriptions", "Plans", "Gift codes", "Recent accounts", "Money", "Refresh", "Show", "Give a tier to the ticked accounts", "Next page", "Previous page"].includes(n._text));
+    const buttons = byId("content").all().filter((n) => n.tagName === "button" && !["Overview", "Lines", "To-do", "Subscriptions", "Plans", "Gift codes", "Discounts", "Messages", "Recent accounts", "Money", "Refresh", "Show", "Give a tier to the ticked accounts", "Next page", "Previous page"].includes(n._text));
     for (const b of buttons) {
       byId("dialog").open = false;
       for (const fn of b.listeners.click || []) await fn();
@@ -92,6 +95,8 @@ test("every Plans & Lines tab renders and its buttons open working dialogs", asy
   const moneyPage = await text("money");
   assert.match(moneyPage, /By month/); assert.match(moneyPage, /33 payments · page 1 of 2/); assert.match(moneyPage, /PDF of this page/); assert.match(moneyPage, /PDF of every paid account/); assert.match(moneyPage, /Skrill/); assert.match(moneyPage, /refunded/);
   assert.match(await text("subscriptions"), /App only/);
+  assert.match(await text("discounts"), /SPRING20/); assert.match(await text("messages"), /Free plan \(12\)/); assert.match(await text("messages"), /5 sent · 1 not reachable · of 12 \(sending\)/);
+  assert.match(await text("plans"), /Add a plan/);
   const recent = await text("recent");
   assert.match(recent, /jake/); assert.match(recent, /by owner/); assert.match(recent, /1 accounts · 0 ticked/);
 });
