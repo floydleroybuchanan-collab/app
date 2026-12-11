@@ -88,6 +88,14 @@ export function effectiveEntitlements(value: Entitlements | null, nowSeconds = M
   return { ...value, status: ended ? "free" : value.status, features: [], profiles: 1, connections: 1 };
 }
 
+/** A plan or trial ending within 7 days: what the renewal banner shows. */
+export function renewalDue(value: Entitlements | null, nowSeconds = Math.floor(Date.now() / 1000)): { daysLeft: number; trial: boolean; until: number } | null {
+  if (!value?.enabled || !value.paid_until || !["trial", "active", "legacy"].includes(String(value.status))) return null;
+  const left = value.paid_until - nowSeconds;
+  if (left <= 0 || left > 7 * 86400) return null;
+  return { daysLeft: Math.max(1, Math.ceil(left / 86400)), trial: value.status === "trial", until: value.paid_until };
+}
+
 export function canUse(value: Entitlements | null, feature: PlanFeature): boolean {
   const effective = effectiveEntitlements(value);
   return !effective.enabled || !!effective.features?.includes(feature);

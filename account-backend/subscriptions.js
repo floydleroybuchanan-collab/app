@@ -9,6 +9,8 @@
 // members with every feature until their existing account expiry, so turning
 // the switch on never takes anything away from a current customer.
 
+import { lastReminders, remindNow } from "./reminders.js";
+
 const DAY = 86400;
 // supplied_channels: the paid channels (own line or shared sources).
 // free_channels: the free-tier line(s) the owner set up, with only the channels they chose.
@@ -64,14 +66,52 @@ async function event(env, userId, actor, action, details) {
     [userId, actor, action, details ? JSON.stringify(details) : null, now()]);
 }
 
-/** The subscription row for a viewer; created on first use (existing accounts become legacy). */
+/** When paid plans were first switched on (recorded the first time it is needed). */
+export async function plansStartedAt(env) {
+  await run(env, "INSERT OR IGNORE INTO sub_settings(key,value) VALUES('started_at',?1)", [String(now())]);
+  return Number((await first(env, "SELECT value FROM sub_settings WHERE key='started_at'"))?.value || now());
+}
+
+/**
+ * The subscription row for a viewer; created on first use. Accounts made
+ * before paid plans were switched on become legacy members (everything until
+ * their account's own end date); anyone newer starts on the free plan.
+ */
 async function ensureAccount(env, user, at) {
   const existing = await first(env, "SELECT * FROM sub_accounts WHERE user_id=?1", [user.id]);
   if (existing) return existing;
-  // Anyone with an account from before the switch keeps everything until their account's own expiry.
-  await run(env, `INSERT OR IGNORE INTO sub_accounts(user_id,plan_id,status,started_at,paid_until,updated_at)
+  const legacy = Number(user.created_at || 0) <= await plansStartedAt(env);
+  if (legacy) await run(env, `INSERT OR IGNORE INTO sub_accounts(user_id,plan_id,status,started_at,paid_until,updated_at)
     VALUES(?1,'legacy','legacy',?2,?3,?2)`, [user.id, at, user.expires_at === null || user.expires_at === undefined ? null : Number(user.expires_at)]);
+  else await run(env, "INSERT OR IGNORE INTO sub_accounts(user_id,plan_id,status,started_at,paid_until,updated_at) VALUES(?1,'free','free',?2,NULL,?2)", [user.id, at]);
   return first(env, "SELECT * FROM sub_accounts WHERE user_id=?1", [user.id]);
+}
+
+/**
+ * A new account from an invitation while paid plans are on: it starts on the
+ * free plan and has no end date of its own (the plan decides what it can use),
+ * so it is never deleted when an invitation's day count runs out.
+ */
+export async function startInvitedAccount(env, userId) {
+  if (!subscriptionsEnabled(env)) return;
+  const at = now();
+  await plansStartedAt(env);
+  await run(env, "UPDATE users SET expires_at=NULL WHERE id=?1 AND role='user'", [userId]);
+  await run(env, "INSERT OR IGNORE INTO sub_accounts(user_id,plan_id,status,started_at,paid_until,updated_at) VALUES(?1,'free','free',?2,NULL,?2)", [userId, at]);
+  await applyConnections(env, userId, await getPlan(env, "free"), at);
+  await event(env, userId, userId, "joined_free", null);
+}
+
+/**
+ * With paid plans on, an account whose own end date passes is not deleted: it
+ * drops to the free plan and loses its end date. Returns true when handled.
+ */
+export async function accountTimeEnded(env, user) {
+  if (!subscriptionsEnabled(env)) return false;
+  const account = await ensureAccount(env, user, now());
+  if (account.status !== "free") await endPlan(env, user.id, "account_time_ended");
+  await run(env, "UPDATE users SET expires_at=NULL WHERE id=?1 AND role='user'", [user.id]);
+  return true;
 }
 
 /** Keeps only the newest `limit` signed-in devices. */
@@ -137,6 +177,26 @@ export async function applyTime(env, userId, planId, months, actor, reason) {
   }
   await event(env, userId, actor, "time_added", { plan: plan.id, months: span, until, reason });
   return { plan_id: plan.id, paid_until: until };
+}
+
+/**
+ * Takes back time that was added by mistake or for a payment that was
+ * reversed (chargeback, refund). If nothing is left, the plan ends.
+ */
+export async function removeTime(env, userId, months, actor, reason) {
+  const at = now();
+  const account = await first(env, "SELECT * FROM sub_accounts WHERE user_id=?1", [userId]);
+  if (!account || account.paid_until === null || !["active", "trial"].includes(account.status)) return { ended: false, paid_until: account?.paid_until ?? null };
+  const until = addMonths(Number(account.paid_until), -Math.floor(Number(months)));
+  if (until <= at) {
+    await endPlan(env, userId, reason || "time_removed", actor);
+    return { ended: true, paid_until: null };
+  }
+  await run(env, "UPDATE sub_accounts SET paid_until=?2,updated_at=?3 WHERE user_id=?1", [userId, until, at]);
+  if (await first(env, "SELECT id FROM sub_lines WHERE user_id=?1 AND role='customer' AND status='active' LIMIT 1", [userId]))
+    await lineTask(env, userId, "extend", account.plan_id, until, "Shorten the line to this date (" + (reason || "time removed") + ")");
+  await event(env, userId, actor, "time_removed", { months, until, reason });
+  return { ended: false, paid_until: until };
 }
 
 /** What this account may use right now. */
@@ -430,6 +490,30 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
       unused_codes: Number((await first(env, "SELECT COUNT(*) AS count FROM sub_codes WHERE status='unused'"))?.count || 0),
       expiring7: Number((await first(env, "SELECT COUNT(*) AS count FROM sub_accounts WHERE status IN('trial','active') AND paid_until<=?1", [at + 7 * DAY]))?.count || 0) });
   }
+  // Money: totals by month and by way of paying, and every payment as a spreadsheet.
+  if (path === "/admin/subscription-money" && method === "GET") {
+    const months = Math.min(36, Math.max(1, Math.floor(Number(url.searchParams.get("months") || 12))));
+    const since = addMonths(Math.floor(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1) / 1000), -(months - 1));
+    const list = await rows(env, `SELECT strftime('%Y-%m',created_at,'unixepoch') AS month,provider,currency,status,COUNT(*) AS count,SUM(amount_cents) AS cents
+      FROM sub_payments WHERE created_at>=?1 AND amount_cents>0 GROUP BY month,provider,currency,status ORDER BY month DESC`, [since]);
+    const names = Object.fromEntries((await rows(env, "SELECT id,name FROM sub_payment_methods").catch(() => [])).map((m) => [m.id, m.name]));
+    const label = (provider) => provider.startsWith("manual:") ? names[provider.slice(7)] || "Manual payment" : provider === "manual" ? "Added by owner" : provider;
+    return json({ success: true, since, rows: list.map((r) => ({ month: r.month, method: label(r.provider), currency: r.currency, status: r.status, count: Number(r.count), cents: Number(r.cents || 0) })) });
+  }
+  if (path === "/admin/subscription-money.csv" && method === "GET") {
+    const list = await rows(env, `SELECT p.created_at,u.username,p.plan_id,pl.name AS plan_name,p.provider,p.provider_ref,p.amount_cents,p.currency,p.status
+      FROM sub_payments p LEFT JOIN users u ON u.id=p.user_id LEFT JOIN sub_plans pl ON pl.id=p.plan_id ORDER BY p.created_at DESC LIMIT 20000`);
+    const names = Object.fromEntries((await rows(env, "SELECT id,name FROM sub_payment_methods").catch(() => [])).map((m) => [m.id, m.name]));
+    // Spreadsheet-safe: a cell starting with = + - @ is never run as a formula.
+    const cellText = (v) => { let t = String(v ?? ""); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+    const lines = [["Date (UTC)", "Customer", "Plan", "Paid with", "Reference", "Amount", "Currency", "Status"].join(",")];
+    for (const p of list) lines.push([new Date(Number(p.created_at) * 1000).toISOString().replace("T", " ").slice(0, 19), p.username || "(deleted account)", p.plan_name || p.plan_id || "",
+      p.provider.startsWith("manual:") ? names[p.provider.slice(7)] || "Manual payment" : p.provider === "code" ? "Gift code" : p.provider,
+      p.provider === "code" ? "" : p.provider_ref, (Number(p.amount_cents) / 100).toFixed(2), p.currency, p.status].map(cellText).join(","));
+    await audit(env, null, auth.user.id, "payments_exported", String(list.length));
+    return new Response("\uFEFF" + lines.join("\r\n") + "\r\n", { headers: { "Content-Type": "text/csv; charset=utf-8", "Cache-Control": "private, no-store",
+      "Content-Disposition": `attachment; filename="Charming-MediaLab-payments-${new Date().toISOString().slice(0, 10)}.csv"`, "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff" } });
+  }
   if (path === "/admin/subscription-users" && method === "GET") {
     const q = String(url.searchParams.get("q") || "").trim().toLowerCase().slice(0, 60);
     if (q.length < 2) return json({ success: true, users: [] });
@@ -459,10 +543,12 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
     else if (status !== "all") fail("Invalid status filter.");
     const list = await rows(env, `SELECT u.id,u.username,u.email,u.max_sessions,s.status,s.plan_id,p.name AS plan_name,s.paid_until,s.trial_used_at,
       (SELECT COUNT(*) FROM sub_lines l WHERE l.user_id=u.id AND l.status='active') AS active_lines
+      ,EXISTS(SELECT 1 FROM bot_members m WHERE m.account_id=u.id AND m.dm_started=1 AND m.blocked=0) AS on_telegram
       FROM users u JOIN sub_accounts s ON s.user_id=u.id JOIN sub_plans p ON p.id=s.plan_id WHERE ${where} ORDER BY s.paid_until IS NULL,s.paid_until LIMIT 500`, values);
-    return json({ success: true, subscriptions: list });
+    const reminded = await lastReminders(env, list.map((r) => r.id));
+    return json({ success: true, subscriptions: list.map((r) => ({ ...r, on_telegram: Number(r.on_telegram) === 1, last_reminder: reminded[r.id] || null })) });
   }
-  match = path.match(/^\/admin\/subscriptions\/([^/]+)(?:\/(grant|end))?$/);
+  match = path.match(/^\/admin\/subscriptions\/([^/]+)(?:\/(grant|end|remind|change))?$/);
   if (match) {
     const user = await first(env, "SELECT * FROM users WHERE id=?1 AND role='user'", [match[1]]);
     if (!user) fail("Account not found.", 404);
@@ -480,6 +566,27 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
         amount_cents: body.amount_cents, currency: body.currency || "USD", status: "paid" });
       await done("subscription_granted", user.id, result);
       return json({ success: true, ...result });
+    }
+    if (match[2] === "remind" && method === "POST") {
+      await ensureAccount(env, user, at);
+      const result = await remindNow(env, user.id, auth.user.id);
+      await done("renewal_reminder_sent", user.id, result);
+      return json({ success: true, ...result });
+    }
+    // Fix a mistake or a special case: another plan and/or an exact end date, without a payment.
+    if (match[2] === "change" && method === "POST") {
+      const body = await safeJson(request);
+      const account = await ensureAccount(env, user, at);
+      const plan = body.plan_id === undefined ? await getPlan(env, account.plan_id) : await getPlan(env, String(body.plan_id));
+      if (!plan || !plan.active || ["free", "legacy"].includes(plan.id)) fail("Choose a paid plan (to move someone to free, use End plan).", 400);
+      const until = body.paid_until === undefined ? Number(account.paid_until || 0) : Math.floor(Number(body.paid_until));
+      if (!Number.isFinite(until) || until <= at || until > at + 3650 * DAY) fail("Pick an end date in the future (at most 10 years).", 400);
+      await run(env, "UPDATE sub_accounts SET plan_id=?2,status='active',started_at=COALESCE(started_at,?3),paid_until=?4,updated_at=?3 WHERE user_id=?1", [user.id, plan.id, at, until]);
+      await applyConnections(env, user.id, plan, at);
+      if (plan.features.includes("supplied_channels") && !await first(env, "SELECT id FROM sub_lines WHERE user_id=?1 AND role='customer' AND status='active' LIMIT 1", [user.id]))
+        await lineTask(env, user.id, "create", plan.id, until, "Plan changed by owner");
+      await done("plan_changed", user.id, { from: account.plan_id, plan: plan.id, until, note: String(body.note || "").slice(0, 200) });
+      return json({ success: true, plan_id: plan.id, paid_until: until });
     }
     if (match[2] === "end" && method === "POST") {
       await ensureAccount(env, user, at);

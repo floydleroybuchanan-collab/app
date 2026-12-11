@@ -29,7 +29,7 @@ export function AppUpdateNotice() {
 
   useEffect(() => {
     // Never interrupt a live player, a movie, or multiview with an update prompt.
-    if (!["/", "/index", "/home", "/settings"].includes(path)) return;
+    if (!["/", "/index", "/home", "/settings", "/upgrade", "/pay"].includes(path)) return;
     if (update.version_code <= current || shown.current === update.version_code || !update.url) return;
     shown.current = update.version_code;
     setAll(false);
@@ -39,7 +39,9 @@ export function AppUpdateNotice() {
   const lines = useMemo(() => updateNoteLines(update.message), [update.message]);
   const folded = lines.length > PREVIEW_LINES + 1 && !all;
   const visible = folded ? lines.slice(0, PREVIEW_LINES) : lines;
-  const close = useCallback(() => setOpen(false), []);
+  // A required update cannot be put off: channels are paused until it is installed.
+  const required = update.required && update.version_code > current;
+  const close = useCallback(() => { if (!required) setOpen(false); }, [required]);
   const download = useCallback(() => {
     setOpen(false);
     void Linking.openURL(update.url).catch(() => Alert.alert("Download page unavailable", "Try again from Settings > About."));
@@ -57,7 +59,7 @@ export function AppUpdateNotice() {
           <View style={styles.head}>
             <View style={styles.badge}><Text style={styles.badgeText}>↑</Text></View>
             <View style={styles.headText}>
-              <Text style={styles.kicker}>UPDATE AVAILABLE</Text>
+              <Text style={styles.kicker}>{required ? "UPDATE REQUIRED" : "UPDATE AVAILABLE"}</Text>
               <Text numberOfLines={1} style={styles.title}>Charming MediaLab</Text>
             </View>
             <View style={styles.build}><Text style={styles.buildText}>{current ? `${current} → ${update.version_code}` : `Build ${update.version_code}`}</Text></View>
@@ -70,6 +72,7 @@ export function AppUpdateNotice() {
               </View>
             ))}
             {folded ? <Text style={styles.more}>+ {lines.length - PREVIEW_LINES} more</Text> : null}
+            {required ? <Text style={styles.more}>Channels are paused until you install this version.</Text> : null}
           </ScrollView>
           <View style={styles.actions}>
             {folded ? (
@@ -77,9 +80,11 @@ export function AppUpdateNotice() {
                 <Text style={styles.buttonText}>Show all</Text>
               </Pressable>
             ) : null}
-            <Pressable onPress={close} style={({ focused }: any) => [styles.button, focused && styles.focused]} testID="update-later">
-              <Text style={styles.buttonText}>Later</Text>
-            </Pressable>
+            {required ? null : (
+              <Pressable onPress={close} style={({ focused }: any) => [styles.button, focused && styles.focused]} testID="update-later">
+                <Text style={styles.buttonText}>Later</Text>
+              </Pressable>
+            )}
             <Pressable hasTVPreferredFocus onPress={download} style={({ focused }: any) => [styles.button, styles.primary, focused && styles.focused]} testID="update-download">
               <Text style={styles.buttonText}>Open download page</Text>
             </Pressable>

@@ -208,3 +208,34 @@ test("the owner overview and account search", async () => {
   const staff = await f.staff("seller2");
   assert.equal((await f.request("/admin/subscription-summary", { token: staff.token })).status, 403);
 });
+
+test("invite-only: a new invitee starts free with no end date, and time running out never deletes an account", async () => {
+  const f = on(fixture(), { OPEN_SIGNUP: "off" });
+  const old = f.user("oldmember", { created_at: NOW() - 30 * DAY, expires_at: NOW() + 10 * DAY });
+  // Paid plans are switched on now; the old member stays a legacy member.
+  assert.equal((await f.request("/me/entitlements", { token: f.token("oldmember") })).body.entitlements.status, "legacy");
+  const code = (await f.invite(f.ownerToken, { account_duration_days: 90 })).body.invite.invite_code;
+  const reg = await f.request("/auth/register", { method: "POST", body: { invite_code: code, username: "newbie", email: "newbie@example.test", password: PASSWORD } });
+  assert.equal(reg.status, 201);
+  assert.equal(reg.body.user.expires_at, null, "the plan decides, not the invitation's day count");
+  const ent = (await f.request("/me/entitlements", { token: reg.body.token })).body.entitlements;
+  assert.equal(ent.status, "free"); assert.equal(ent.trial.available, true);
+  assert.equal((await f.request("/auth/signup", { method: "POST", body: { username: "walkin", email: "w@example.test", password: PASSWORD } })).status, 404, "no sign-up without an invite");
+
+  // Extending a legacy member in Users → Manage moves their plan end too.
+  const later = NOW() + 40 * DAY;
+  assert.equal((await f.request("/admin/users/" + old.id, { method: "PATCH", token: f.ownerToken, body: { expires_at: later } })).status, 200);
+  assert.equal(f.db.prepare("SELECT paid_until FROM sub_accounts WHERE user_id=?").get(old.id).paid_until, later);
+
+  // Their time runs out: they drop to free and keep the account.
+  f.db.prepare("UPDATE users SET expires_at=? WHERE id=?").run(NOW() - 5, old.id);
+  await f.request("/me/entitlements", { token: reg.body.token }); // any request runs the clean-up
+  const after = f.db.prepare("SELECT u.expires_at,s.status FROM users u JOIN sub_accounts s ON s.user_id=u.id WHERE u.id=?").get(old.id);
+  assert.ok(after, "the account still exists"); assert.equal(after.status, "free"); assert.equal(after.expires_at, null);
+});
+
+test("with paid plans off, accounts whose time ends are still deleted as before", async () => {
+  const f = fixture(); const u = f.user("short", { expires_at: NOW() - 5 });
+  f.user("other"); await f.request("/me", { token: f.token("other") });
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM users WHERE id=?").get(u.id).n, 0);
+});

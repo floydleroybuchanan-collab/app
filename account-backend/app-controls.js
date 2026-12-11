@@ -2,21 +2,39 @@ const SOURCE_IDS = ['primary','secondary','tertiary','quaternary'];
 const fail = (message,status=400) => { throw Object.assign(new Error(message),{status}); };
 export function validateControls(input) {
  if (!input || typeof input !== 'object' || Array.isArray(input)) fail('Invalid app settings.');
- if(Object.keys(input).some(k=>!['multiview_max','provider_limits','update','revision'].includes(k))) fail('Unknown app setting.');
+ if(Object.keys(input).some(k=>!['multiview_max','provider_limits','update','support','revision'].includes(k))) fail('Unknown app setting.');
  const max=input.multiview_max;
  if(!Number.isInteger(max)||max<0||max>4) fail('Multiview must be between 0 (disabled) and 4 panes.');
  const limits=input.provider_limits;
  if(!limits||Object.keys(limits).some(k=>!SOURCE_IDS.includes(k))) fail('Invalid provider limits.');
  for(const id of SOURCE_IDS) if(!Number.isInteger(limits[id])||limits[id]<0||limits[id]>4) fail('Provider pane limits must be 0 (unknown) through 4.');
  const update=input.update;
- if(!update||Object.keys(update).some(k=>!['version_code','message','url'].includes(k))||!Number.isInteger(update.version_code)||update.version_code<0||update.version_code>2100000000) fail('Invalid update settings.');
+ if(!update||Object.keys(update).some(k=>!['version_code','message','url','required'].includes(k))||!Number.isInteger(update.version_code)||update.version_code<0||update.version_code>2100000000) fail('Invalid update settings.');
  if(typeof update.message!=='string'||update.message.length>500||typeof update.url!=='string'||update.url.length>2048) fail('Update message or link is too long.');
  if(update.url) {
   let parsed;try{parsed=new URL(update.url);}catch{fail('Use a valid HTTPS update link.');}
   if(parsed.protocol!=='https:'||parsed.username||parsed.password||parsed.hash) fail('Use an HTTPS update link without embedded credentials or fragments.');
  }
  if(update.version_code>0&&(!update.message.trim()||!update.url)) fail('An update notice needs a message and HTTPS download page.');
- return {multiview_max:max,provider_limits:Object.fromEntries(SOURCE_IDS.map(k=>[k,limits[k]])),update:{version_code:update.version_code,message:update.message.trim(),url:update.url.trim()}};
+ if(update.required!==undefined&&typeof update.required!=='boolean') fail('Required update must be on or off.');
+ const required=update.required===true;
+ if(required&&update.version_code<1) fail('Set the new version code before requiring the update.');
+ // Customer support links shown in the app, on invoices and in reminders (optional).
+ const support=input.support===undefined?{}:input.support;
+ if(!support||typeof support!=='object'||Array.isArray(support)||Object.keys(support).some(k=>!['whatsapp_url','telegram_url'].includes(k))) fail('Invalid support links.');
+ const link=(value,hosts,label)=>{
+  const text=typeof value==='string'?value.trim():'';if(!text)return '';
+  let parsed;try{parsed=new URL(text);}catch{fail('Use a valid HTTPS '+label+' link.');}
+  if(parsed.protocol!=='https:'||parsed.username||parsed.password||!hosts.includes(parsed.hostname)||text.length>300) fail('Use an HTTPS '+label+' link ('+hosts[0]+').');
+  return text;
+ };
+ return {multiview_max:max,provider_limits:Object.fromEntries(SOURCE_IDS.map(k=>[k,limits[k]])),update:{version_code:update.version_code,message:update.message.trim(),url:update.url.trim(),required},
+  support:{whatsapp_url:link(support.whatsapp_url,['wa.me','api.whatsapp.com','whatsapp.com','www.whatsapp.com'],'WhatsApp'),telegram_url:link(support.telegram_url,['t.me','telegram.me'],'Telegram')}};
+}
+/** The app version a request came from (0 = an app from before 2.8, which does not say). */
+export function requestAppVersion(request) {
+ const value=Number(request.headers.get('X-Charm-App-Version')||0);
+ return Number.isInteger(value)&&value>0?value:0;
 }
 export async function appControls(env) {
  const row=await env.DB.prepare('SELECT json,revision FROM app_controls WHERE id=1').first();

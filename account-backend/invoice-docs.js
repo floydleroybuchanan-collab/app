@@ -21,7 +21,7 @@ const COLORS = {
 };
 const STATUS = {
   open: ["UNPAID", "amber"], submitted: ["PAYMENT BEING CHECKED", "amber"], approved: ["PAID", "green"],
-  rejected: ["PAYMENT NOT CONFIRMED", "red"], expired: ["EXPIRED", "gray"], canceled: ["CANCELED", "gray"],
+  rejected: ["PAYMENT NOT CONFIRMED", "red"], expired: ["EXPIRED", "gray"], canceled: ["CANCELED", "gray"], reversed: ["PAYMENT REVERSED", "red"],
 };
 
 /* ---------------- The invoice, in words ---------------- */
@@ -55,6 +55,8 @@ export function invoiceModel(order, extra = {}) {
     ] });
   } else if (paid) {
     sections.push({ title: "Thank you", lines: [`Your payment by ${order.method_name} was received and your plan is active. Keep this receipt for your records.`] });
+  } else if (order.status === "reversed") {
+    sections.push({ title: "Payment reversed", lines: ["This payment was reversed or refunded, so the plan time it added was removed.", "Contact an Admin in the Charming MediaLab group if you have questions."] });
   } else if (order.status === "rejected") {
     sections.push({ title: "Payment not confirmed", lines: [order.decision_note ? "Reason: " + order.decision_note : "Contact an Admin for details.", "Contact an Admin in the Charming MediaLab group if you think this is a mistake."] });
   } else {

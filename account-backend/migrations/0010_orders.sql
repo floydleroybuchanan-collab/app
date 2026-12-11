@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS sub_orders (
  method_instructions TEXT NOT NULL DEFAULT '',
  -- Random key in the private download link of the invoice copy (PDF, PNG, ...).
  download_key TEXT,
- status TEXT NOT NULL DEFAULT 'open' CHECK(status IN('open','submitted','approved','rejected','expired','canceled')),
+ status TEXT NOT NULL DEFAULT 'open' CHECK(status IN('open','submitted','approved','rejected','expired','canceled','reversed')),
  txn_id TEXT,
  txn_key TEXT,
  customer_note TEXT NOT NULL DEFAULT '',
@@ -62,6 +62,20 @@ CREATE TABLE IF NOT EXISTS sub_order_proofs (
  deleted_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_sub_order_proofs_order ON sub_order_proofs(order_id);
+
+-- Paid-plan settings kept by the service itself. started_at = when paid plans
+-- were first switched on: only accounts made before then are "legacy" members.
+CREATE TABLE IF NOT EXISTS sub_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- Renewal reminders sent (7d / 2d once per plan end date; manual:... from the panel).
+CREATE TABLE IF NOT EXISTS sub_reminders (
+ user_id TEXT NOT NULL,
+ until_at INTEGER NOT NULL,
+ kind TEXT NOT NULL,
+ sent_at INTEGER NOT NULL,
+ delivered INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(user_id, until_at, kind)
+);
 
 -- Admins who may approve or reject payments.
 ALTER TABLE admin_profiles ADD COLUMN can_approve_payments INTEGER NOT NULL DEFAULT 0 CHECK (can_approve_payments IN (0,1));

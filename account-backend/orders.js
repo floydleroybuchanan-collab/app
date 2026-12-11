@@ -14,7 +14,7 @@
 //
 // Nothing here runs unless SUBSCRIPTIONS=on.
 
-import { applyTime, entitlements, getPlan, publicPlans, recordPayment, subscriptionsEnabled } from "./subscriptions.js";
+import { applyTime, entitlements, getPlan, publicPlans, recordPayment, removeTime, subscriptionsEnabled } from "./subscriptions.js";
 import { telegram } from "./bot-telegram.js";
 import { settings } from "./bot-store.js";
 import { FORMATS, invoiceModel, renderInvoice } from "./invoice-docs.js";
@@ -91,7 +91,7 @@ export function publicOrder(o) {
     amount_cents: Number(o.amount_cents), currency: o.currency, method_id: o.method_id, method_name: o.method_name,
     status: o.status, txn_id: o.txn_id || null, created_at: Number(o.created_at), expires_at: Number(o.expires_at),
     submitted_at: o.submitted_at === null ? null : Number(o.submitted_at), decided_at: o.decided_at === null ? null : Number(o.decided_at),
-    decision_note: o.status === "rejected" ? o.decision_note : "",
+    decision_note: ["rejected", "reversed"].includes(o.status) ? o.decision_note : "",
     // Private link to download a copy (PDF, PNG, SVG, web page, text); add ".pdf" etc. for one file.
     download_path: o.download_key ? `/invoice/${o.reference}/${o.download_key}` : null,
   };
@@ -170,6 +170,18 @@ export async function submitOrder(env, user, reference, body) {
   const fresh = await first(env, "SELECT * FROM sub_orders WHERE id=?1", [order.id]);
   await alertStaff(env, fresh, first_time ? "submitted" : "updated");
   return publicOrder(fresh);
+}
+
+/** Pay another way: an unpaid invoice keeps its reference and gets the new method's details. */
+export async function changeOrderMethod(env, user, reference, body) {
+  const order = await expireIfDue(env, await ownOrder(env, user, reference));
+  if (order.status !== "open") fail(order.status === "submitted" ? "You already said you paid this invoice. Contact support to change it." : "This invoice is closed. Make a new one.", 409, "order_closed");
+  const method = await first(env, "SELECT * FROM sub_payment_methods WHERE id=?1 AND active=1", [String(body?.method_id || "")]);
+  if (!method) fail("Choose a way to pay.", 400, "bad_method");
+  await run(env, "UPDATE sub_orders SET method_id=?2,method_name=?3,method_details=?4,method_instructions=?5 WHERE id=?1 AND status='open'",
+    [order.id, method.id, method.name, method.details || "", method.instructions || ""]);
+  await event(env, user.id, user.id, "order_method_changed", { reference: order.reference, method: method.id });
+  return publicOrder(await first(env, "SELECT * FROM sub_orders WHERE id=?1", [order.id]));
 }
 
 export async function cancelOrder(env, user, reference) {
@@ -261,13 +273,40 @@ export async function rejectOrder(env, reference, actor, body = {}) {
   return { order: publicOrder(fresh) };
 }
 
+/**
+ * Undo an approval (the money was reversed, refunded or approved by mistake):
+ * the plan's time is taken back and the payment is marked refunded. Owner only.
+ */
+export async function reverseOrder(env, reference, actor, body = {}) {
+  const reason = String(body.reason || "").trim();
+  if (reason.length < 3 || reason.length > 300) fail("Write why this payment is being reversed (3 to 300 characters).", 400, "bad_reason");
+  const order = await orderByRef(env, reference);
+  if (!order) fail("Invoice not found.", 404, "no_order");
+  const claimed = await run(env, "UPDATE sub_orders SET status='reversed',decision_note=?3,decided_by=?2 WHERE id=?1 AND status='approved'", [order.id, actor, reason]);
+  if (!changed(claimed)) fail("Only an approved payment can be reversed.", 409, "order_closed");
+  const result = await removeTime(env, order.user_id, order.months, actor, "Payment " + order.reference + " reversed");
+  await run(env, "UPDATE sub_payments SET status='refunded' WHERE provider_ref=?1", [order.reference]);
+  await event(env, order.user_id, actor, "order_reversed", { reference: order.reference, reason, ...result });
+  return { order: publicOrder(await first(env, "SELECT * FROM sub_orders WHERE id=?1", [order.id])), ...result };
+}
+
+/** A payment rejected by mistake goes back to "needs checking". */
+export async function reopenOrder(env, reference, actor) {
+  const order = await orderByRef(env, reference);
+  if (!order) fail("Invoice not found.", 404, "no_order");
+  const claimed = await run(env, "UPDATE sub_orders SET status='submitted',submitted_at=COALESCE(submitted_at,?2),decided_at=NULL,decided_by=NULL,decision_note='' WHERE id=?1 AND status='rejected'", [order.id, now()]);
+  if (!changed(claimed)) fail("Only a rejected payment can be reopened.", 409, "order_closed");
+  await event(env, order.user_id, actor, "order_reopened", { reference: order.reference });
+  return { order: publicOrder(await first(env, "SELECT * FROM sub_orders WHERE id=?1", [order.id])) };
+}
+
 /** Expires unpaid invoices and forgets screenshots 30 days after a decision. */
 export async function sweepOrders(env) {
   if (!subscriptionsEnabled(env)) return 0;
   const at = now();
   const expired = await run(env, "UPDATE sub_orders SET status='expired' WHERE status='open' AND expires_at<=?1", [at]);
   await run(env, `UPDATE sub_order_proofs SET file_id=NULL,caption='',deleted_at=?1 WHERE deleted_at IS NULL AND order_id IN
-    (SELECT id FROM sub_orders WHERE status IN('approved','rejected','canceled','expired') AND COALESCE(decided_at,expires_at)<?2)`, [at, at - PROOF_KEEP_DAYS * DAY]);
+    (SELECT id FROM sub_orders WHERE status IN('approved','rejected','canceled','expired','reversed') AND COALESCE(decided_at,expires_at)<?2)`, [at, at - PROOF_KEEP_DAYS * DAY]);
   return changed(expired);
 }
 
@@ -405,9 +444,10 @@ export async function ordersRoute(request, env, user, helpers) {
       account_code: await accountCode(user.id), bot_username: await botUsername(env) });
   }
   if (path === "/orders" && method === "POST") return json({ success: true, order: await createOrder(env, user, await safeJson(request)) }, 201);
-  const match = path.match(/^\/orders\/([A-Za-z0-9-]{10,20})\/(paid|cancel)$/);
+  const match = path.match(/^\/orders\/([A-Za-z0-9-]{10,20})\/(paid|cancel|method)$/);
   if (match && method === "POST") {
-    const order = match[2] === "paid" ? await submitOrder(env, user, match[1], await safeJson(request)) : await cancelOrder(env, user, match[1]);
+    const order = match[2] === "paid" ? await submitOrder(env, user, match[1], await safeJson(request))
+      : match[2] === "method" ? await changeOrderMethod(env, user, match[1], await safeJson(request)) : await cancelOrder(env, user, match[1]);
     return json({ success: true, order });
   }
   fail("Route not found.", 404);
@@ -450,7 +490,7 @@ export async function ordersAdmin(request, env, auth, helpers) {
     const status = String(url.searchParams.get("status") || "submitted");
     const where = [], values = [];
     if (status !== "all") {
-      if (!["open", "submitted", "approved", "rejected", "expired", "canceled"].includes(status)) fail("Unknown status.", 400);
+      if (!["open", "submitted", "approved", "rejected", "expired", "canceled", "reversed"].includes(status)) fail("Unknown status.", 400);
       values.push(status); where.push(`o.status=?${values.length}`);
     }
     const q = String(url.searchParams.get("q") || "").trim().toLowerCase().slice(0, 60);
@@ -494,10 +534,12 @@ export async function ordersAdmin(request, env, auth, helpers) {
     return new Response(await response.arrayBuffer(), { headers: { "Content-Type": type, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "default-src 'none'", "Access-Control-Allow-Origin": "*" } });
   }
-  match = path.match(/^\/admin\/orders\/(CM-[A-Z0-9]{4}-[A-Z0-9]{6})\/(approve|reject)$/);
+  match = path.match(/^\/admin\/orders\/(CM-[A-Z0-9]{4}-[A-Z0-9]{6})\/(approve|reject|reverse|reopen)$/);
   if (match && method === "POST") {
-    const body = await safeJson(request);
-    const result = match[2] === "approve" ? await approveOrder(env, match[1], actor, body) : await rejectOrder(env, match[1], actor, body);
+    const body = match[2] === "reopen" ? {} : await safeJson(request);
+    if (match[2] === "reverse" && !auth.isOwner) fail("Only the owner can reverse an approved payment.", 403);
+    const result = match[2] === "approve" ? await approveOrder(env, match[1], actor, body) : match[2] === "reject" ? await rejectOrder(env, match[1], actor, body)
+      : match[2] === "reverse" ? await reverseOrder(env, match[1], actor, body) : await reopenOrder(env, match[1], actor);
     await audit(env, (await orderByRef(env, match[1]))?.user_id || null, actor, "order_" + match[2] + "d", match[1]);
     return json({ success: true, ...result });
   }

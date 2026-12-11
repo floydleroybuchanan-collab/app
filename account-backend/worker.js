@@ -1,9 +1,11 @@
 import { handleAdminRequest } from "./admin-service.js";
-import { appControls, recordServiceError } from './app-controls.js';
+import { appControls, recordServiceError, requestAppVersion } from './app-controls.js';
 import { webhook, botScheduled } from './bot-telegram.js';
 import { registerInvitedAccount } from "./registration-service.js";
 import { buildReferralSummary, createReferralInvitation, deleteReferralHistory, releaseReferralForAccount } from "./referral-service.js";
 import { invoiceDownload, ordersRoute, sweepOrders } from "./orders.js";
+import { accountTimeEnded } from "./subscriptions.js";
+import { sendRenewalReminders } from "./reminders.js";
 import { entitlements, openSignup, redeemCode, startTrial, subscriptionSources, subscriptionsEnabled, sweepSubscriptions } from "./subscriptions.js";
 const DAY = 86400;
 const SESSION_DAYS = 30;
@@ -142,6 +144,7 @@ export default {
     ctx.waitUntil(botScheduled(env));
     ctx.waitUntil(sweepSubscriptions(env));
     ctx.waitUntil(sweepOrders(env));
+    ctx.waitUntil(sendRenewalReminders(env));
   },
 };
 
@@ -233,8 +236,9 @@ async function deleteAccountData(env, userId, reason) {
 }
 
 async function purgeExpiredAccounts(env, limit) {
-  const result = await env.DB.prepare(`SELECT id FROM users WHERE role = 'user' AND expires_at IS NOT NULL AND expires_at <= ?1 LIMIT ?2`).bind(unixNow(), limit).all();
-  for (const user of result.results || []) await deleteAccountData(env, user.id, "account_expired");
+  const result = await env.DB.prepare(`SELECT * FROM users WHERE role = 'user' AND expires_at IS NOT NULL AND expires_at <= ?1 LIMIT ?2`).bind(unixNow(), limit).all();
+  // With paid plans on, time running out drops the account to the free plan instead of deleting it.
+  for (const user of result.results || []) if (!await accountTimeEnded(env, user)) await deleteAccountData(env, user.id, "account_expired");
   const endedAdmins=await env.DB.prepare("SELECT u.id FROM users u JOIN referral_invites i ON i.redeemed_by_user_id=u.id AND i.status='active' WHERE u.role='admin' AND u.expires_at IS NOT NULL AND u.expires_at<=?1 LIMIT ?2").bind(unixNow(),limit).all();
   for(const user of endedAdmins.results || []) await releaseReferralForAccount(env,user.id,"account_expired",unixNow());
   return (result.results || []).length;
@@ -269,6 +273,13 @@ async function requireUser(request, env, { panel = false } = {}) {
 async function createContentAccess(request, env) {
   const auth = await requireUser(request, env);
   if (!auth.ok) return auth.response;
+  // Update required: apps older than the set version get no supplied channels,
+  // but they still get the app settings, so they show the update notice.
+  // (Apps from before 2.8 accept this empty list and keep the person signed in.)
+  const policy = await appControls(env);
+  if (policy.update.required && requestAppVersion(request) < policy.update.version_code) {
+    return json({ success: true, content: { expires_at: Number(auth.session.expires_at), app_policy: policy, sources: [], update_required: true } });
+  }
   const sources = managedSourceConfiguration(env);
   // Never authenticate into a silently partial catalog: a missing second URL
   // previously looked like a successful login, then every secondary refresh
@@ -427,14 +438,14 @@ function base64ToBytes(value) {
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: {
     "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
-    "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Setup-Key",
+    "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Setup-Key, X-Charm-App-Version",
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
   } });
 }
 
 function corsResponse(body, status = 204) {
   return new Response(body, { status, headers: {
-    "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Setup-Key",
+    "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Setup-Key, X-Charm-App-Version",
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Max-Age": "86400",
   } });
 }

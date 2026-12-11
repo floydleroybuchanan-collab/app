@@ -226,7 +226,7 @@ export function AccountGate({ children }: { children: React.ReactNode }) {
 
         {mode === "register" ? (
           <>
-            <Text style={styles.label}>Invitation code (leave empty for a free account)</Text>
+            <Text style={styles.label}>Invitation code (get yours from Mr. Charm in Telegram)</Text>
             <TextInput
               value={inviteCode}
               onChangeText={setInviteCode}

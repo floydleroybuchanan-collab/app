@@ -1,5 +1,6 @@
 import { DAY, policyError, referralAccess } from "./admin-policy.js";
 import { syncReferralSlots } from "./referral-service.js";
+import { startInvitedAccount } from "./subscriptions.js";
 
 // Registration, the one-use claim, attribution and slot consumption commit
 // together. Every permission/expiry predicate is checked inside the transaction.
@@ -80,6 +81,8 @@ export async function registerInvitedAccount(request, env, helpers) {
   }
   if (Number(results[0]?.meta?.changes || 0) !== 1)
     throw policyError("This code is no longer available, or its issuer's access or limits changed. Request another invitation.", 409);
+  // Paid plans on: the new account starts on the free plan with no end date.
+  await startInvitedAccount(env, id);
   const user = await env.DB.prepare("SELECT * FROM users WHERE id=?1").bind(id).first();
   const issued = await issueSession(env, user, now);
   await audit(env, id, null, "account_registered", null);

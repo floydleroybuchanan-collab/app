@@ -207,6 +207,8 @@ export async function handleAdminRequest(request, env, helpers) {
         stmt(env, "UPDATE users SET status=?1,max_sessions=?2,expires_at=?3 WHERE id=?4 AND role='user'", [status, sessions, expiry, user.id]),
         stmt(env, "UPDATE sessions SET revoked=1 WHERE user_id=?1 AND (?2!='active' OR id IN (SELECT id FROM sessions WHERE user_id=?1 AND revoked=0 AND expires_at>?3 ORDER BY created_at,id LIMIT MAX(0,(SELECT COUNT(*) FROM sessions WHERE user_id=?1 AND revoked=0 AND expires_at>?3)-?4)))", [user.id, status, now, sessions]),
       ]);
+      // A member from before paid plans keeps everything until this date, so their plan follows it.
+      if (expiry !== user.expires_at) await stmt(env, "UPDATE sub_accounts SET paid_until=?2 WHERE user_id=?1 AND status='legacy'", [user.id, expiry]).run().catch(() => {});
       await audit(env, user.id, auth.user.id, "user_updated", JSON.stringify({ status, max_sessions: sessions, expires_at: expiry }));
       return json({ success: true, message: "User updated." });
     }

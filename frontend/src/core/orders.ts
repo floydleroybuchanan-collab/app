@@ -7,8 +7,8 @@
  */
 import { sanitizeEntitlements, type PlanSummary } from "./entitlements.ts";
 
-export type OrderStatus = "open" | "submitted" | "approved" | "rejected" | "expired" | "canceled";
-const STATUSES: OrderStatus[] = ["open", "submitted", "approved", "rejected", "expired", "canceled"];
+export type OrderStatus = "open" | "submitted" | "approved" | "rejected" | "expired" | "canceled" | "reversed";
+const STATUSES: OrderStatus[] = ["open", "submitted", "approved", "rejected", "expired", "canceled", "reversed"];
 
 export type PayMethod = { id: string; name: string; kind: string; details: string; instructions: string };
 export type Order = {
@@ -106,6 +106,7 @@ export function orderStatusText(order: Order, at = Math.floor(Date.now() / 1000)
     case "approved": return "Paid: your plan is on";
     case "rejected": return "Payment not confirmed";
     case "expired": return "Expired";
+    case "reversed": return "Payment reversed: the time was removed";
     default: return "Canceled";
   }
 }

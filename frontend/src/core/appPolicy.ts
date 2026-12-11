@@ -1,5 +1,10 @@
-export type AppPolicy = { multiview_max: number; provider_limits: Record<string,number>; update: { version_code:number; message:string; url:string } };
-const DEFAULT: AppPolicy = {multiview_max:4,provider_limits:{},update:{version_code:0,message:"",url:""}};
+export type AppPolicy = { multiview_max: number; provider_limits: Record<string,number>; update: { version_code:number; message:string; url:string; required:boolean }; support: { whatsapp_url:string; telegram_url:string } };
+const DEFAULT: AppPolicy = {multiview_max:4,provider_limits:{},update:{version_code:0,message:"",url:"",required:false},support:{whatsapp_url:"",telegram_url:""}};
+/** A support link the owner set: HTTPS on WhatsApp's or Telegram's own address only. */
+export function supportLink(value: unknown, hosts: string[]): string {
+  if (typeof value !== "string" || value.length > 300) return "";
+  try { const url=new URL(value.trim()); return url.protocol==="https:"&&!url.username&&!url.password&&hosts.includes(url.hostname)?url.toString():""; } catch { return ""; }
+}
 let current=DEFAULT;
 const listeners=new Set<()=>void>();
 export const getAppPolicy=()=>current;
@@ -20,6 +25,7 @@ export function configureAppPolicy(raw?: Partial<AppPolicy> | null) {
   const multiviewMax=raw==null||cap==null?DEFAULT.multiview_max
     :typeof cap==="number"&&Number.isInteger(cap)?Math.max(0,Math.min(4,cap)):0;
   current={multiview_max:multiviewMax,provider_limits:limits,
-    update:validUrl&&update&&Number.isInteger(update.version_code)&&typeof update.message==="string"?{version_code:update.version_code,message:update.message.slice(0,500),url:update.url}:DEFAULT.update};
+    update:validUrl&&update&&Number.isInteger(update.version_code)&&typeof update.message==="string"?{version_code:update.version_code,message:update.message.slice(0,500),url:update.url,required:update.required===true}:DEFAULT.update,
+    support:{whatsapp_url:supportLink(raw?.support?.whatsapp_url,["wa.me","api.whatsapp.com","whatsapp.com","www.whatsapp.com"]),telegram_url:supportLink(raw?.support?.telegram_url,["t.me","telegram.me"])}};
   listeners.forEach(fn=>fn());
 }

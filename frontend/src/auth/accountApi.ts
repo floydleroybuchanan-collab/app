@@ -70,6 +70,12 @@ export type AccountApiResult = {
   data: AccountEnvelope;
 };
 
+/** This app's Android version code, sent with every request so the service can require an update. */
+let appVersionCode = 0;
+export function setAccountAppVersion(code: number): void {
+  appVersionCode = Number.isInteger(code) && code > 0 ? code : 0;
+}
+
 async function accountRequest(
   path: string,
   options: RequestInit = {},
@@ -81,6 +87,7 @@ async function accountRequest(
   headers.set("Accept", "application/json");
   if (options.body != null) headers.set("Content-Type", "application/json");
   if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (appVersionCode) headers.set("X-Charm-App-Version", String(appVersionCode));
 
   try {
     const response = await fetch(`${ACCOUNT_API_BASE_URL}${path}`, {
@@ -193,6 +200,9 @@ export function createOrderRequest(token: string, planId: string, methodId: stri
 }
 export function markOrderPaidRequest(token: string, reference: string, txnId: string): Promise<AccountApiResult> {
   return accountRequest(`/orders/${encodeURIComponent(reference)}/paid`, { method: "POST", body: JSON.stringify({ txn_id: txnId.trim() }) }, token);
+}
+export function changeOrderMethodRequest(token: string, reference: string, methodId: string): Promise<AccountApiResult> {
+  return accountRequest(`/orders/${encodeURIComponent(reference)}/method`, { method: "POST", body: JSON.stringify({ method_id: methodId }) }, token);
 }
 export function cancelOrderRequest(token: string, reference: string): Promise<AccountApiResult> {
   return accountRequest(`/orders/${encodeURIComponent(reference)}/cancel`, { method: "POST", body: "{}" }, token);

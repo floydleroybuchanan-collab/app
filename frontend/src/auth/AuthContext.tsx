@@ -1,8 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, NativeModules, Platform } from "react-native";
+import Constants from "expo-constants";
 
 import {
   cancelOrderRequest,
+  changeOrderMethodRequest,
   createOrderRequest,
   generateReferralInvite,
   listOrdersRequest,
@@ -22,6 +24,7 @@ import {
   type AccountApiResult,
   type AccountUser,
   type ReferralSummary,
+  setAccountAppVersion,
 } from "@/src/auth/accountApi";
 import { clearManagedContentAccess, configureManagedContentAccess } from "@/src/auth/managedContentAccess";
 import { storage } from "@/src/utils/storage";
@@ -35,10 +38,15 @@ export type PaymentAction =
   | { kind: "list" }
   | { kind: "create"; planId: string; methodId: string }
   | { kind: "paid"; reference: string; txnId: string }
+  | { kind: "method"; reference: string; methodId: string }
   | { kind: "cancel"; reference: string };
 export type PaymentResult = { payload: OrdersPayload | null; order: Order | null; error: string | null };
 
+setAccountAppVersion(Number((Constants.expoConfig as any)?.android?.versionCode || 0));
+
 export const ACCOUNT_SESSION_TOKEN_KEY = "charm_account_session_token_v1";
+/** Shown while the owner requires a newer app: channels pause until the update. */
+const UPDATE_NOTICE = "Update Charming MediaLab to keep watching. Your channels come back as soon as you install the new version (Settings → About).";
 const SESSION_RECHECK_MS = 5 * 60_000;
 const ENTITLEMENTS_CACHE_KEY = "charm_entitlements_v1";
 /** The message for a "pending" answer: a customer line being set up, or free channels switched off. */
@@ -48,7 +56,7 @@ function pendingNotice(content: AccountApiResult): string {
     : "Your channels are being set up. They will appear soon.";
 }
 
-type ContentOutcome = "ok" | "locked" | "pending" | "revoked" | "unavailable";
+type ContentOutcome = "ok" | "update" | "locked" | "pending" | "revoked" | "unavailable";
 
 /**
  * What a /content/access answer means. A plan without supplied channels
@@ -61,6 +69,8 @@ function contentOutcome(content: AccountApiResult): ContentOutcome {
   if (status === 503 && (content.data.code === "line_pending" || content.data.code === "free_unavailable")) return "pending";
   if (status === 401 || status === 403) return "revoked";
   if (!content.response?.ok || !content.data.success || !content.data.content || !configureManagedContentAccess(content.data.content)) return "unavailable";
+  // An update is required: no channels, but the app settings (the update notice) are applied.
+  if ((content.data.content as { update_required?: boolean }).update_required === true) return "update";
   return "ok";
 }
 
@@ -185,7 +195,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (outcome === "pending") sourceNotice = pendingNotice(content);
       } else if (outcome === "unavailable") {
         sourceNotice = "Supplied sources are temporarily unavailable. Your personal playlists remain available in Settings → Playlists.";
-      }
+      } else if (outcome === "update") sourceNotice = UPDATE_NOTICE;
     }
     tokenRef.current = token;
     lastValidatedAtRef.current = Date.now();
@@ -250,7 +260,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       void logoutAccount(result.data.token);
       return "Your session expired. Please sign in again.";
     }
-    if (outcome !== "ok") {
+    if (outcome === "update") setNotice(UPDATE_NOTICE);
+    else if (outcome !== "ok") {
       clearManagedContentAccess();
       if (outcome === "pending") setNotice(pendingNotice(content));
       else if (outcome === "unavailable") setNotice("Supplied sources are temporarily unavailable. You can use your personal playlists.");
@@ -284,7 +295,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       void logoutAccount(result.data.token);
       return "Your session expired. Please sign in again.";
     }
-    if (outcome !== "ok") {
+    if (outcome === "update") setNotice(UPDATE_NOTICE);
+    else if (outcome !== "ok") {
       clearManagedContentAccess();
       if (outcome === "pending") setNotice(pendingNotice(content));
       else if (outcome === "unavailable") setNotice("Supplied sources are temporarily unavailable. You can use your personal playlists.");
@@ -311,7 +323,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signUp = useCallback(async (username: string, email: string, password: string) => {
     setNotice(null);
     const result = await signUpAccount(username, email, password);
-    if (result.response?.status === 404) return "An invitation code is needed to create an account right now.";
+    if (result.response?.status === 404) return "An invitation code is needed. Get yours from Mr. Charm in the Charming MediaLab Telegram group.";
     return acceptAuthenticatedResult(result);
   }, [acceptAuthenticatedResult]);
 
@@ -321,7 +333,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (tokenRef.current !== token) return;
     const outcome = contentOutcome(content);
     if (outcome === "locked" || outcome === "pending") clearManagedContentAccess();
-    setNotice(outcome === "pending" ? pendingNotice(content) : null);
+    setNotice(outcome === "pending" ? pendingNotice(content) : outcome === "update" ? UPDATE_NOTICE : null);
     try { await reloadPlaylistCatalog(); } catch { /* the regular refresh picks the channels up */ }
   }, []);
 
@@ -355,6 +367,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const result = action.kind === "list" ? await listOrdersRequest(token)
       : action.kind === "create" ? await createOrderRequest(token, action.planId, action.methodId)
       : action.kind === "paid" ? await markOrderPaidRequest(token, action.reference, action.txnId)
+      : action.kind === "method" ? await changeOrderMethodRequest(token, action.reference, action.methodId)
       : await cancelOrderRequest(token, action.reference);
     if (result.response?.status === 401) {
       await clearLocalSession("Your session expired or was revoked. Please sign in again.");

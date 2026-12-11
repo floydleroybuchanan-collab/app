@@ -1,0 +1,131 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { fixture, OWNER, PASSWORD, NOW, DAY } from "./fixture.mjs";
+import { sendRenewalReminders } from "../reminders.js";
+
+function setup() {
+  const f = fixture(), sent = [];
+  Object.assign(f.env, { SUBSCRIPTIONS: "on", LINE_SECRET_KEY: randomBytes(32).toString("base64"), TELEGRAM_BOT_TOKEN: "fake" });
+  f.env.TELEGRAM_FETCH = async (url, opt) => { sent.push({ method: url.split("/").pop(), body: JSON.parse(opt.body) }); return Response.json({ ok: true, result: { message_id: sent.length } }); };
+  f.db.prepare("INSERT INTO bot_members(telegram_id,name,username,status,updated_at,account_id,dm_started) VALUES('555','Owner','owner','member',?,?,1)").run(NOW(), OWNER);
+  return { ...f, sent };
+}
+async function invited(f, name) {
+  const code = (await f.invite(f.ownerToken, { account_duration_days: 30 })).body.invite.invite_code;
+  const r = await f.request("/auth/register", { method: "POST", body: { invite_code: code, username: name, email: name + "@example.test", password: PASSWORD } });
+  assert.equal(r.status, 201);
+  return { id: r.body.user.id, token: r.body.token };
+}
+const link = (f, userId, tg) => f.db.prepare("INSERT INTO bot_members(telegram_id,name,username,status,updated_at,account_id,dm_started) VALUES(?,?,?,'member',?,?,1)").run(tg, "C", "c" + tg, NOW(), userId);
+const setUntil = (f, userId, status, until) => f.db.prepare("UPDATE sub_accounts SET status=?,plan_id=?,paid_until=? WHERE user_id=?").run(status, status === "trial" ? "tier1" : "tier3", until, userId);
+const texts = (f, chat) => f.sent.filter((s) => s.body.chat_id === chat).map((s) => s.body.text);
+
+test("renewal reminders go out 7 and 2 days before the end, once each, and start fresh after a renewal", async () => {
+  const f = setup(); const c = await invited(f, "renewer"); link(f, c.id, "777");
+  const rev = (await f.request("/admin/app-settings", { token: f.ownerToken })).body.settings.revision;
+  await f.request("/admin/app-settings", { method: "PUT", token: f.ownerToken, body: { revision: rev, multiview_max: 4, provider_limits: { primary: 0, secondary: 0, tertiary: 0, quaternary: 0 },
+    update: { version_code: 0, message: "", url: "" }, support: { whatsapp_url: "https://wa.me/message/EXAMPLE123" } } });
+  setUntil(f, c.id, "active", NOW() + 6 * DAY);
+  assert.equal(await sendRenewalReminders(f.env), 1);
+  assert.match(texts(f, "777")[0], /Fourplay plan ends in 6 days/); assert.match(texts(f, "777")[0], /Pay for a plan/); assert.match(texts(f, "777")[0], /wa\.me\/message\/EXAMPLE123/);
+  assert.equal(await sendRenewalReminders(f.env), 0, "never twice");
+  setUntil(f, c.id, "active", NOW() + DAY + 3600);
+  assert.equal(await sendRenewalReminders(f.env), 1); assert.match(texts(f, "777")[1], /ends in 2 days/);
+  assert.equal(await sendRenewalReminders(f.env), 0);
+  // Renewed: a new end date, so its reminders can come again later.
+  setUntil(f, c.id, "active", NOW() + 5 * DAY);
+  assert.equal(await sendRenewalReminders(f.env), 1);
+
+  // A trial only gets the 2-day reminder; plans ending later get none yet.
+  const t = await invited(f, "trialist"); link(f, t.id, "888");
+  setUntil(f, t.id, "trial", NOW() + 6 * DAY);
+  assert.equal(await sendRenewalReminders(f.env), 0);
+  setUntil(f, t.id, "trial", NOW() + DAY);
+  assert.equal(await sendRenewalReminders(f.env), 1); assert.match(texts(f, "888")[0], /free trial ends in 1 day/);
+
+  // Paid plans off: nothing is sent.
+  f.env.SUBSCRIPTIONS = "off"; setUntil(f, t.id, "active", NOW() + 3 * DAY);
+  assert.equal(await sendRenewalReminders(f.env), 0);
+});
+
+test("the panel lists who is ending soon, reminds by hand once an hour, and can change a plan or end date", async () => {
+  const f = setup(); const c = await invited(f, "soon"); link(f, c.id, "777");
+  setUntil(f, c.id, "active", NOW() + 3 * DAY);
+  const list = (await f.request("/admin/subscriptions?status=expiring7", { token: f.ownerToken })).body.subscriptions;
+  assert.equal(list.length, 1); assert.equal(list[0].on_telegram, true); assert.equal(list[0].last_reminder, null);
+  const r = await f.request(`/admin/subscriptions/${c.id}/remind`, { method: "POST", token: f.ownerToken });
+  assert.equal(r.status, 200); assert.equal(r.body.delivered, true);
+  assert.equal((await f.request(`/admin/subscriptions/${c.id}/remind`, { method: "POST", token: f.ownerToken })).status, 429);
+  assert.ok((await f.request("/admin/subscriptions?status=expiring7", { token: f.ownerToken })).body.subscriptions[0].last_reminder.delivered);
+
+  const later = NOW() + 100 * DAY;
+  const changed = await f.request(`/admin/subscriptions/${c.id}/change`, { method: "POST", token: f.ownerToken, body: { plan_id: "tier5", paid_until: later, note: "Upgrade" } });
+  assert.equal(changed.status, 200);
+  const ent = (await f.request("/me/entitlements", { token: c.token })).body.entitlements;
+  assert.equal(ent.plan.id, "tier5"); assert.equal(ent.paid_until, later); assert.equal(ent.connections, 4);
+  assert.equal((await f.request(`/admin/subscriptions/${c.id}/change`, { method: "POST", token: f.ownerToken, body: { paid_until: NOW() - 5 } })).status, 400);
+  assert.equal((await f.request(`/admin/subscriptions/${c.id}/change`, { method: "POST", token: f.ownerToken, body: { plan_id: "free" } })).status, 400);
+});
+
+test("payments: change method before paying, undo an approval, reopen a rejection, money summary and spreadsheet", async () => {
+  const f = setup();
+  const m1 = (await f.request("/admin/payment-methods", { method: "POST", token: f.ownerToken, body: { name: "Skrill", details: "a@x.test" } })).body.id;
+  const m2 = (await f.request("/admin/payment-methods", { method: "POST", token: f.ownerToken, body: { name: "Revolut", details: "@charming" } })).body.id;
+  const c = await invited(f, "payer");
+  const o = (await f.request("/orders", { method: "POST", token: c.token, body: { plan_id: "tier1", method_id: m1 } })).body.order;
+  const switched = await f.request(`/orders/${o.reference}/method`, { method: "POST", token: c.token, body: { method_id: m2 } });
+  assert.equal(switched.status, 200); assert.equal(switched.body.order.reference, o.reference); assert.equal(switched.body.order.method_name, "Revolut");
+  assert.equal(f.db.prepare("SELECT method_details FROM sub_orders").get().method_details, "@charming");
+
+  await f.request(`/orders/${o.reference}/paid`, { method: "POST", token: c.token, body: { txn_id: "RV-1234" } });
+  assert.equal((await f.request(`/orders/${o.reference}/method`, { method: "POST", token: c.token, body: { method_id: m1 } })).status, 409, "not after saying it was paid");
+  await f.request(`/admin/orders/${o.reference}/approve`, { method: "POST", token: f.ownerToken, body: { confirmed: true } });
+  assert.equal((await f.request("/me/entitlements", { token: c.token })).body.entitlements.status, "active");
+
+  const checker = await f.staff("checker", { can_approve_payments: 1 });
+  assert.equal((await f.request(`/admin/orders/${o.reference}/reverse`, { method: "POST", token: checker.token, body: { reason: "Chargeback" } })).status, 403);
+  const reversed = await f.request(`/admin/orders/${o.reference}/reverse`, { method: "POST", token: f.ownerToken, body: { reason: "Chargeback from Revolut" } });
+  assert.equal(reversed.status, 200, JSON.stringify(reversed.body)); assert.equal(reversed.body.order.status, "reversed"); assert.equal(reversed.body.ended, true);
+  assert.equal((await f.request("/me/entitlements", { token: c.token })).body.entitlements.status, "free", "the time it added is gone");
+  assert.equal(f.db.prepare("SELECT status FROM sub_payments WHERE provider_ref=?").get(o.reference).status, "refunded");
+  const receipt = await (await (await import("../worker.js")).default.fetch(new Request("https://t.example" + reversed.body.order.download_path + ".txt"), f.env)).text();
+  assert.match(receipt, /PAYMENT REVERSED/);
+
+  const o2 = (await f.request("/orders", { method: "POST", token: c.token, body: { plan_id: "tier2", method_id: m1 } })).body.order;
+  await f.request(`/orders/${o2.reference}/paid`, { method: "POST", token: c.token, body: { txn_id: "SK-9999" } });
+  await f.request(`/admin/orders/${o2.reference}/reject`, { method: "POST", token: checker.token, body: { reason: "Not found" } });
+  const reopened = await f.request(`/admin/orders/${o2.reference}/reopen`, { method: "POST", token: checker.token });
+  assert.equal(reopened.status, 200); assert.equal(reopened.body.order.status, "submitted");
+  await f.request(`/admin/orders/${o2.reference}/approve`, { method: "POST", token: checker.token, body: { confirmed: true } });
+
+  const money = await f.request("/admin/subscription-money", { token: f.ownerToken });
+  assert.equal(money.status, 200);
+  assert.ok(money.body.rows.some((r) => r.method === "Skrill" && r.status === "paid" && r.cents === 4000));
+  assert.ok(money.body.rows.some((r) => r.method === "Revolut" && r.status === "refunded" && r.cents === 2100));
+  assert.equal((await f.request("/admin/subscription-money", { token: checker.token })).status, 403, "owner only");
+  const csv = await (await import("../worker.js")).default.fetch(new Request("https://t.example/admin/subscription-money.csv", { headers: { Authorization: "Bearer " + f.ownerToken } }), f.env);
+  assert.match(csv.headers.get("Content-Disposition"), /attachment; filename="Charming-MediaLab-payments-/);
+  const bytes = new Uint8Array(await csv.arrayBuffer());
+  assert.deepEqual([...bytes.slice(0, 3)], [0xef, 0xbb, 0xbf], "marked UTF-8 so Excel shows names correctly");
+  const text = new TextDecoder().decode(bytes);
+  assert.match(text, /^Date \(UTC\),Customer,Plan,Paid with,Reference,Amount,Currency,Status/);
+  assert.match(text, new RegExp(`payer,Just Friends,Revolut,${o.reference},21\\.00,USD,refunded`));
+});
+
+test("update required: old apps get no channels but still get the update notice; new apps are unaffected", async () => {
+  const f = fixture(); f.user("viewer"); const t = f.token("viewer");
+  const base = { revision: (await f.request("/admin/app-settings", { token: f.ownerToken })).body.settings.revision, multiview_max: 4, provider_limits: { primary: 0, secondary: 0, tertiary: 0, quaternary: 0 } };
+  const bad = await f.request("/admin/app-settings", { method: "PUT", token: f.ownerToken, body: { ...base, update: { version_code: 0, message: "", url: "", required: true } } });
+  assert.equal(bad.status, 400, "needs a version first");
+  assert.equal((await f.request("/admin/app-settings", { method: "PUT", token: f.ownerToken, body: { ...base, update: { version_code: 0, message: "", url: "" }, support: { whatsapp_url: "https://evil.example/x" } } })).status, 400);
+  const ok = await f.request("/admin/app-settings", { method: "PUT", token: f.ownerToken, body: { ...base, update: { version_code: 2800, message: "Update to 2.8 to keep watching.", url: "https://example.test/download", required: true } } });
+  assert.equal(ok.status, 200); assert.equal(ok.body.settings.update.required, true);
+  const worker = (await import("../worker.js")).default;
+  const ask = async (version) => (await worker.fetch(new Request("https://t.example/content/access", { headers: { Authorization: "Bearer " + t, ...(version ? { "X-Charm-App-Version": String(version) } : {}) } }), f.env)).json();
+  const old = await ask(null);
+  assert.equal(old.success, true); assert.deepEqual(old.content.sources, []); assert.equal(old.content.update_required, true);
+  assert.equal(old.content.app_policy.update.version_code, 2800, "the old app still shows the update popup");
+  assert.deepEqual((await ask(2701)).content.sources, []);
+  assert.equal((await ask(2800)).content.sources.length, 2);
+});
