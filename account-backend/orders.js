@@ -18,6 +18,7 @@ import { applyTime, entitlements, getPlan, publicPlans, recordPayment, removeTim
 import { telegram } from "./bot-telegram.js";
 import { botEnabled, settings } from "./bot-store.js";
 import { contactLinks } from "./app-controls.js";
+import { blind, PII_FIELDS, seal, unsealRows } from "./pii.js";
 import { checkDiscount, checkDiscountAtApproval, discounted, useDiscount } from "./discounts.js";
 import { FORMATS, invoiceModel, renderInvoice } from "./invoice-docs.js";
 import { grantReferralInvites, revokeReferralInvites } from "./plan-referrals.js";
@@ -30,8 +31,9 @@ export const METHOD_KINDS = ["manual", "crypto", "card", "bank", "wallet"];
 const fail = (message, status = 400, code) => { throw Object.assign(new Error(message), { status, code }); };
 const now = () => Math.floor(Date.now() / 1000);
 const stmt = (env, sql, values = []) => (values.length ? env.DB.prepare(sql).bind(...values) : env.DB.prepare(sql));
-const first = (env, sql, values = []) => stmt(env, sql, values).first();
-const rows = async (env, sql, values = []) => ((await stmt(env, sql, values).all()).results || []);
+// Personal fields are decrypted here, as they are read (see pii.js).
+const first = async (env, sql, values = []) => { const r = await stmt(env, sql, values).first(); if (r) await unsealRows(env, [r], PII_FIELDS); return r; };
+const rows = async (env, sql, values = []) => unsealRows(env, (await stmt(env, sql, values).all()).results || [], PII_FIELDS);
 const run = (env, sql, values = []) => stmt(env, sql, values).run();
 const changed = (result) => Number(result?.meta?.changes || 0);
 
@@ -56,11 +58,15 @@ export function findReference(text) {
   return m ? `CM-${m[1]}-${m[2]}` : null;
 }
 const txnKey = (value) => String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+/** Duplicate-payment fingerprint: keyed when encryption is on, so the ID itself is never stored readable. */
+const txnFingerprint = async (env, txn) => (await blind(env, txnKey(txn))) || txnKey(txn);
 export const money = (cents, currency = "USD") => (currency === "USD" ? "$" : currency + " ") + (Number(cents) / 100).toFixed(2);
 
 async function event(env, userId, actor, action, details) {
+  // Reasons and notes in the history are personal too.
+  const safe = details ? { ...details, ...(details.reason ? { reason: await seal(env, details.reason) } : {}), ...(details.note ? { note: await seal(env, details.note) } : {}) } : null;
   await run(env, "INSERT INTO sub_events(user_id,actor,action,details,created_at) VALUES(?1,?2,?3,?4,?5)",
-    [userId, actor, action, details ? JSON.stringify(details) : null, now()]);
+    [userId, actor, action, safe ? JSON.stringify(safe) : null, now()]);
 }
 
 /* ---------------- Payment methods ---------------- */
@@ -176,7 +182,7 @@ export async function submitOrder(env, user, reference, body) {
   const note = String(body?.note || "").trim().slice(0, 300);
   const first_time = order.status === "open";
   await run(env, `UPDATE sub_orders SET txn_id=?2,txn_key=?3,customer_note=?4,status='submitted',submitted_at=COALESCE(submitted_at,?5)
-    WHERE id=?1 AND status IN('open','submitted')`, [order.id, txn, txnKey(txn), note, now()]);
+    WHERE id=?1 AND status IN('open','submitted')`, [order.id, await seal(env, txn), await txnFingerprint(env, txn), await seal(env, note), now()]);
   await event(env, user.id, user.id, "order_submitted", { reference: order.reference });
   const fresh = await first(env, "SELECT * FROM sub_orders WHERE id=?1", [order.id]);
   await alertStaff(env, fresh, first_time ? "submitted" : "updated");
@@ -213,11 +219,11 @@ export async function addProof(env, reference, proof) {
   if (Number(count?.count || 0) >= MAX_PROOFS) return { error: "too_many", order };
   const at = now();
   await run(env, "INSERT INTO sub_order_proofs(order_id,source,telegram_id,file_id,caption,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
-    [order.id, proof.source || "telegram", proof.telegram_id || null, proof.file_id || null, String(proof.caption || "").slice(0, 500), at]);
+    [order.id, proof.source || "telegram", proof.telegram_id || null, proof.file_id || null, await seal(env, String(proof.caption || "").slice(0, 500)), at]);
   // A transaction ID typed in the caption counts too.
   const txn = !order.txn_id && proof.txn_id ? String(proof.txn_id).slice(0, 100) : null;
   await run(env, `UPDATE sub_orders SET status='submitted',submitted_at=COALESCE(submitted_at,?2),txn_id=COALESCE(txn_id,?3),txn_key=COALESCE(txn_key,?4)
-    WHERE id=?1 AND status IN('open','submitted')`, [order.id, at, txn, txn ? txnKey(txn) : null]);
+    WHERE id=?1 AND status IN('open','submitted')`, [order.id, at, await seal(env, txn), txn ? await txnFingerprint(env, txn) : null]);
   await event(env, order.user_id, "telegram:" + (proof.telegram_id || ""), "order_proof", { reference: order.reference });
   const fresh = await first(env, "SELECT * FROM sub_orders WHERE id=?1", [order.id]);
   await alertStaff(env, fresh, "proof", proof.file_id);
@@ -253,7 +259,7 @@ export async function approveOrder(env, reference, actor, body = {}) {
   await checkDiscountAtApproval(env, order);
   // Claim it first so two people approving at once add the time only once.
   const claimed = await run(env, "UPDATE sub_orders SET status='approved',decided_at=?2,decided_by=?3,decision_note=?4 WHERE id=?1 AND status IN('open','submitted','expired')",
-    [order.id, at, actor, note]);
+    [order.id, at, actor, await seal(env, note)]);
   if (!changed(claimed)) fail("This invoice was already " + order.status + ".", 409, "order_closed");
   let result;
   try {
@@ -281,7 +287,7 @@ export async function rejectOrder(env, reference, actor, body = {}) {
   const order = await orderByRef(env, reference);
   if (!order) fail("Invoice not found.", 404, "no_order");
   const claimed = await run(env, "UPDATE sub_orders SET status='rejected',decided_at=?2,decided_by=?3,decision_note=?4 WHERE id=?1 AND status IN('open','submitted','expired')",
-    [order.id, now(), actor, reason]);
+    [order.id, now(), actor, await seal(env, reason)]);
   if (!changed(claimed)) fail("This invoice was already " + order.status + ".", 409, "order_closed");
   await event(env, order.user_id, actor, "order_rejected", { reference: order.reference, reason });
   const fresh = await first(env, "SELECT * FROM sub_orders WHERE id=?1", [order.id]);
@@ -300,7 +306,7 @@ export async function reverseOrder(env, reference, actor, body = {}) {
   if (reason.length < 3 || reason.length > 300) fail("Write why this payment is being reversed (3 to 300 characters).", 400, "bad_reason");
   const order = await orderByRef(env, reference);
   if (!order) fail("Invoice not found.", 404, "no_order");
-  const claimed = await run(env, "UPDATE sub_orders SET status='reversed',decision_note=?3,decided_by=?2 WHERE id=?1 AND status='approved'", [order.id, actor, reason]);
+  const claimed = await run(env, "UPDATE sub_orders SET status='reversed',decision_note=?3,decided_by=?2 WHERE id=?1 AND status='approved'", [order.id, actor, await seal(env, reason)]);
   if (!changed(claimed)) fail("Only an approved payment can be reversed.", 409, "order_closed");
   const result = await removeTime(env, order.user_id, order.months, actor, "Payment " + order.reference + " reversed");
   await revokeReferralInvites(env, order.reference);
@@ -546,7 +552,9 @@ export async function ordersAdmin(request, env, auth, helpers) {
     const q = String(url.searchParams.get("q") || "").trim().toLowerCase().slice(0, 60);
     if (q.length >= 2) {
       values.push("%" + q.replace(/[\\%_]/g, (c) => "\\" + c) + "%");
-      where.push(`(lower(o.reference) LIKE ?${values.length} ESCAPE '\\' OR lower(u.username) LIKE ?${values.length} ESCAPE '\\' OR lower(COALESCE(o.txn_id,'')) LIKE ?${values.length} ESCAPE '\\')`);
+      // A transaction ID is found by its fingerprint (it is stored encrypted).
+      values.push(await txnFingerprint(env, q));
+      where.push(`(lower(o.reference) LIKE ?${values.length - 1} ESCAPE '\\' OR lower(u.username) LIKE ?${values.length - 1} ESCAPE '\\' OR lower(COALESCE(o.txn_id,'')) LIKE ?${values.length - 1} ESCAPE '\\' OR o.txn_key=?${values.length})`);
     }
     const list = await rows(env, `SELECT o.*,u.username,(SELECT COUNT(*) FROM sub_order_proofs p WHERE p.order_id=o.id) AS proofs,
       (SELECT group_concat(p.id) FROM sub_order_proofs p WHERE p.order_id=o.id AND p.file_id IS NOT NULL) AS proof_ids,

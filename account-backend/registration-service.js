@@ -2,6 +2,7 @@ import { DAY, policyError, referralAccess } from "./admin-policy.js";
 import { syncReferralSlots } from "./referral-service.js";
 import { openAccountSql, startInvitedAccount } from "./subscriptions.js";
 import { findPlanReferral, redeemPlanReferral } from "./plan-referrals.js";
+import { emailFields, emailTaken, unseal } from "./pii.js";
 
 // Registration, the one-use claim, attribution and slot consumption commit
 // together. Every permission/expiry predicate is checked inside the transaction.
@@ -36,14 +37,17 @@ export async function registerInvitedAccount(request, env, helpers) {
   }
   const id = crypto.randomUUID(), hash = await hashPassword(password);
   now = Math.floor(Date.now() / 1000);
-  const parameters = [id, username, email, hash, now, invitation.id];
+  // The email is stored encrypted, with a fingerprint that keeps emails unique.
+  if (await emailTaken(env, email)) throw policyError("That username or email is already registered.", 409);
+  const ef = await emailFields(env, email);
+  const parameters = [id, username, ef.stored, hash, now, invitation.id, ef.hash];
   let statements;
   if (adminInvite) {
     // A suspended creator cannot redeem outstanding codes. Lowered owner limits
     // apply to outstanding codes too; a deleted history row never resets budgets.
     statements = [
-      env.DB.prepare(`INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,expires_at)
-        SELECT ?1,?2,?3,?4,'user','active',i.max_sessions,?5,?5,
+      env.DB.prepare(`INSERT INTO users(email_hash,id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,expires_at)
+        SELECT ?7,?1,?2,?3,?4,'user','active',i.max_sessions,?5,?5,
           CASE WHEN i.account_duration_days IS NULL THEN NULL ELSE ?5+i.account_duration_days*${DAY} END
         FROM invites i JOIN users creator ON creator.id=i.created_by_user_id
         JOIN admin_profiles p ON p.user_id=creator.id JOIN admin_account_stats st ON st.admin_user_id=creator.id
@@ -63,8 +67,8 @@ export async function registerInvitedAccount(request, env, helpers) {
     ];
   } else {
     statements = [
-      env.DB.prepare(`INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,expires_at)
-        SELECT ?1,?2,?3,?4,'user','active',MIN(i.max_sessions,u.max_sessions),?5,?5,MIN(i.grant_expires_at,u.expires_at)
+      env.DB.prepare(`INSERT INTO users(email_hash,id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,expires_at)
+        SELECT ?7,?1,?2,?3,?4,'user','active',MIN(i.max_sessions,u.max_sessions),?5,?5,MIN(i.grant_expires_at,u.expires_at)
         FROM referral_invites i JOIN users u ON u.id=i.owner_user_id
         WHERE i.id=?6 AND i.status='unused' AND i.expires_at>?5
           AND (u.role='user' OR EXISTS(SELECT 1 FROM admin_profiles p WHERE p.user_id=u.id AND p.viewer_access=1)) AND u.status='active' AND u.expires_at IS NOT NULL AND u.expires_at>?5
@@ -91,6 +95,7 @@ export async function registerInvitedAccount(request, env, helpers) {
   // Paid plans on: the new account starts on the free plan with no end date.
   await startInvitedAccount(env, id);
   const user = await env.DB.prepare("SELECT * FROM users WHERE id=?1").bind(id).first();
+  if (user) user.email = await unseal(env, user.email);
   const issued = await issueSession(env, user, now);
   await audit(env, id, null, "account_registered", null);
   return json({ success: true, token: issued.token, session_expires_at: issued.expiresAt, user: publicUser(user) }, 201);
@@ -100,9 +105,11 @@ export async function registerInvitedAccount(request, env, helpers) {
 async function registerFriend(env, helpers, referral, { username, email, password }) {
   const { json, hashPassword, issueSession, publicUser, audit } = helpers;
   const id = crypto.randomUUID(), now = Math.floor(Date.now() / 1000), hash = await hashPassword(password);
+  if (await emailTaken(env, email)) throw policyError("That username or email is already registered.", 409);
+  const ef = await emailFields(env, email);
   try {
     await env.DB.batch([
-      env.DB.prepare(`INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,expires_at) VALUES(?1,?2,?3,?4,'user','active',1,?5,?5,NULL)`).bind(id, username, email, hash, now),
+      env.DB.prepare(`INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,expires_at,email_hash) VALUES(?1,?2,?3,?4,'user','active',1,?5,?5,NULL,?6)`).bind(id, username, ef.stored, hash, now, ef.hash),
       // The friend counts under the same admin as the customer who invited them.
       env.DB.prepare(`INSERT INTO admin_user_attribution(user_id,admin_user_id,origin,created_at)
         SELECT ?1,a.admin_user_id,'referral',?2 FROM admin_user_attribution a WHERE a.user_id=?3`).bind(id, now, referral.owner_user_id),
@@ -117,6 +124,7 @@ async function registerFriend(env, helpers, referral, { username, email, passwor
     await audit(env, id, null, "friend_code_raced", null);
   }
   const user = await env.DB.prepare("SELECT * FROM users WHERE id=?1").bind(id).first();
+  if (user) user.email = await unseal(env, user.email);
   const issued = await issueSession(env, user, now);
   await audit(env, id, null, "account_registered_friend", null);
   return json({ success: true, token: issued.token, session_expires_at: issued.expiresAt, user: publicUser(user) }, 201);

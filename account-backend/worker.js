@@ -9,6 +9,7 @@ import { sendRenewalReminders } from "./reminders.js";
 import { processBroadcasts, sendDailySummary, sendInvoiceNudges } from "./growth.js";
 import { createPlanReferral, hidePlanReferral, planReferralSummary } from "./plan-referrals.js";
 import { createLinkCode, linkStatus } from "./bot-link.js";
+import { blind, emailFields, encryptExisting, unseal } from "./pii.js";
 import { entitlements, openSignup, redeemCode, startTrial, subscriptionSources, subscriptionsEnabled, sweepSubscriptions } from "./subscriptions.js";
 const DAY = 86400;
 const SESSION_DAYS = 30;
@@ -176,6 +177,8 @@ export default {
     ctx.waitUntil(sendInvoiceNudges(env));
     ctx.waitUntil(sendDailySummary(env));
     ctx.waitUntil(processBroadcasts(env));
+    // Encrypts personal data written before PII_KEY was set, a batch at a time.
+    ctx.waitUntil(encryptExisting(env));
   },
 };
 
@@ -195,10 +198,11 @@ async function setupAdmin(request, env) {
   }
   const id = crypto.randomUUID();
   const now = unixNow();
+  const ef = await emailFields(env, email);
   await env.DB.prepare(`INSERT INTO users
-    (id, username, email, password_hash, role, status, max_sessions, created_at, activated_at)
-    VALUES (?1, ?2, ?3, ?4, 'admin', 'active', 5, ?5, ?5)`)
-    .bind(id, username, email, await hashPassword(password), now).run();
+    (id, username, email, password_hash, role, status, max_sessions, created_at, activated_at, email_hash)
+    VALUES (?1, ?2, ?3, ?4, 'admin', 'active', 5, ?5, ?5, ?6)`)
+    .bind(id, username, ef.stored, await hashPassword(password), now, ef.hash).run();
   await audit(env, id, id, "initial_admin_created", null);
   return json({ success: true, message: "Charming MediaLab administrator created successfully.", admin: { id, username, email } }, 201);
 }
@@ -212,7 +216,9 @@ async function login(request, env) {
   const loginValue = String(body.login ?? body.username ?? body.email ?? "").trim().toLowerCase();
   const password = String(body.password || "");
   if (!loginValue || !password) return json({ success: false, error: "Username/email and password are required." }, 400);
-  const user = await env.DB.prepare("SELECT * FROM users WHERE lower(username) = ?1 OR lower(email) = ?1 LIMIT 1").bind(loginValue).first();
+  // Emails are stored encrypted: they are found by their fingerprint (older readable rows still match).
+  const user = await env.DB.prepare("SELECT * FROM users WHERE lower(username) = ?1 OR lower(email) = ?1 OR (?2 IS NOT NULL AND email_hash = ?2) LIMIT 1").bind(loginValue, await blind(env, loginValue)).first();
+  if (user) user.email = await unseal(env, user.email);
   if (!user || !(await verifyPassword(password, user.password_hash))) return json({ success: false, error: "Invalid username/email or password." }, 401);
   const now = unixNow();
   if (user.role !== "admin" && user.status === "disabled") return json({ success: false, error: "This Charming MediaLab account has been disabled." }, 403);
@@ -300,6 +306,7 @@ async function requireUser(request, env, { panel = false } = {}) {
   if (!session || session.revoked || Number(session.expires_at) <= now) return { ok: false, response: json({ success: false, error: "Your session has expired or was logged out." }, 401) };
   const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?1 LIMIT 1").bind(session.user_id).first();
   if (!user) return { ok: false, response: json({ success: false, error: "Account not found." }, 401) };
+  user.email = await unseal(env, user.email);
   if (user.role === "admin") {
     const access=await env.DB.prepare("SELECT p.viewer_access,CASE WHEN o.user_id=p.user_id THEN 1 ELSE 0 END is_owner FROM admin_profiles p LEFT JOIN admin_owner o ON o.user_id=p.user_id WHERE p.user_id=?1").bind(user.id).first();
     user.viewer_access=Number(access?.viewer_access || 0);

@@ -10,6 +10,7 @@ import { telegram } from "./bot-telegram.js";
 import { money } from "./orders.js";
 import { subscriptionsEnabled } from "./subscriptions.js";
 import { botEnabled } from "./bot-store.js";
+import { unseal } from "./pii.js";
 
 const DAY = 86400, HOUR = 3600;
 const now = () => Math.floor(Date.now() / 1000);
@@ -106,11 +107,14 @@ const WORDS = {
 };
 export async function historyText(env, user, withMoney) {
   const list = await rows(env, "SELECT actor,action,details,created_at FROM sub_events WHERE user_id=?1 ORDER BY id DESC LIMIT 20", [user.id]);
-  const lines = list.map((e) => {
+  const lines = [];
+  for (const e of list) {
     let d = {}; try { d = JSON.parse(e.details || "{}") || {}; } catch {}
+    if (d.reason) d.reason = await unseal(env, d.reason);
+    if (d.note) d.note = await unseal(env, d.note);
     const bits = [d.reference, d.plan, d.until ? "until " + day(d.until) : null, d.reason, withMoney && d.amount_cents ? money(d.amount_cents, "USD") : null, d.discount ? "code " + d.discount : null].filter(Boolean);
-    return `${day(e.created_at)} · ${WORDS[e.action] || e.action.replace(/_/g, " ")}${bits.length ? " · " + bits.join(" · ") : ""}`;
-  });
+    lines.push(`${day(e.created_at)} · ${WORDS[e.action] || e.action.replace(/_/g, " ")}${bits.length ? " · " + bits.join(" · ") : ""}`);
+  }
   return `History of ${user.username} (newest first)\n\n` + (lines.length ? lines.join("\n") : "Nothing yet.");
 }
 

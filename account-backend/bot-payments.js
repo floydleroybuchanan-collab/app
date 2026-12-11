@@ -28,6 +28,7 @@ import { remindNow } from "./reminders.js";
 import { createPlanReferral, planReferralSummary } from "./plan-referrals.js";
 import { contactLinks } from "./app-controls.js";
 import { redeemLinkCode } from "./bot-link.js";
+import { blind, normalEmail, PII_FIELDS, unseal, unsealRows } from "./pii.js";
 import { dailySummaryText, historyText, setOptOut } from "./growth.js";
 import { now, q, rows, settings } from "./bot-store.js";
 
@@ -80,7 +81,10 @@ async function linkedUser(env, telegramId) {
 }
 const NOT_LINKED = "Your Telegram isn't linked to an app account yet. In the app open Settings, then Account, then \"Link Mr. Charm\", and scan or tap the link. It takes a few seconds.";
 async function findCustomer(env, name) {
-  return q(env, "SELECT * FROM users WHERE (lower(username)=lower(?1) OR lower(email)=lower(?1)) AND role='user'", String(name || "")).first();
+  const u = await q(env, "SELECT * FROM users WHERE (lower(username)=lower(?1) OR lower(email)=lower(?1) OR (?2 IS NOT NULL AND email_hash=?2)) AND role='user'",
+    String(name || ""), await blind(env, normalEmail(name))).first();
+  if (u) u.email = await unseal(env, u.email);
+  return u;
 }
 
 /** A transaction ID written next to the reference ("txn 7F3K29QX", "ID: 123456", or just the other word). */
@@ -185,6 +189,7 @@ async function sendContact(env, chat) {
 
 async function askApprove(env, chat, reference, approver) {
   const o = await q(env, "SELECT o.*,u.username FROM sub_orders o LEFT JOIN users u ON u.id=o.user_id WHERE o.reference=?1", reference).first();
+  if (o) await unsealRows(env, [o], PII_FIELDS);
   if (!o) return say(env, chat, "Invoice " + reference + " was not found.");
   if (!["open", "submitted", "expired"].includes(o.status)) return say(env, chat, `${reference} is already ${o.status}.`);
   // Only the owner sees amounts; admins approve once the owner confirmed the money arrived.
@@ -249,6 +254,7 @@ async function staffCommand(env, chat, approver, text) {
     case "orders": {
       const list = await rows(env, `SELECT o.*,u.username,(SELECT COUNT(*) FROM sub_order_proofs p WHERE p.order_id=o.id) AS proofs FROM sub_orders o
         LEFT JOIN users u ON u.id=o.user_id WHERE o.status='submitted' ORDER BY o.submitted_at LIMIT 10`);
+      await unsealRows(env, list, PII_FIELDS);
       if (!list.length) return say(env, chat, "No payments are waiting to be checked.");
       return say(env, chat, "Payments waiting to be checked\n\n" + list.map((o) => `${o.reference} · ${o.username || "?"} · ${o.plan_name}, ${o.months} months · ${owner ? money(o.amount_cents, o.currency) + " " : ""}by ${o.method_name}\nTransaction: ${o.txn_id || "none"} · Screenshots: ${o.proofs}`).join("\n\n"),
         list.map((o) => [["Approve " + o.reference, "pay:ok:" + o.reference], ["Reject", "pay:no:" + o.reference]]));

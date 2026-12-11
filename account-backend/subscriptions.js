@@ -10,6 +10,7 @@
 // feature until their own account end date.
 
 import { lastReminders, remindNow, reminderOffer } from "./reminders.js";
+import { blind, emailFields, emailTaken, normalEmail, PII_FIELDS, unsealRows } from "./pii.js";
 import { grantReferralInvites } from "./plan-referrals.js";
 import { pdfResponse, renderTablePdf } from "./report-pdf.js";
 import { publishCommands } from "./bot-payments.js";
@@ -23,8 +24,9 @@ export const FEATURES = ["supplied_channels", "free_channels", "vod", "multiview
 
 const fail = (message, status = 400, code) => { throw Object.assign(new Error(message), { status, code }); };
 const now = () => Math.floor(Date.now() / 1000);
-const first = (env, sql, values = []) => (values.length ? env.DB.prepare(sql).bind(...values) : env.DB.prepare(sql)).first();
-const rows = async (env, sql, values = []) => ((await (values.length ? env.DB.prepare(sql).bind(...values) : env.DB.prepare(sql)).all()).results || []);
+// Personal fields are decrypted here, as they are read (see pii.js).
+const first = async (env, sql, values = []) => { const r = await (values.length ? env.DB.prepare(sql).bind(...values) : env.DB.prepare(sql)).first(); if (r) await unsealRows(env, [r], PII_FIELDS); return r; };
+const rows = async (env, sql, values = []) => unsealRows(env, (await (values.length ? env.DB.prepare(sql).bind(...values) : env.DB.prepare(sql)).all()).results || [], PII_FIELDS);
 const run = (env, sql, values = []) => (values.length ? env.DB.prepare(sql).bind(...values) : env.DB.prepare(sql)).run();
 const stmt = (env, sql, values = []) => (values.length ? env.DB.prepare(sql).bind(...values) : env.DB.prepare(sql));
 
@@ -463,10 +465,12 @@ export async function openSignup(request, env, helpers) {
   await run(env, "DELETE FROM sub_signup_limits WHERE day<?1", [day - 2]);
   const free = await getPlan(env, "free");
   const id = crypto.randomUUID();
+  if (await emailTaken(env, email)) fail("That username or email is already registered.", 409);
+  const ef = await emailFields(env, email);
   try {
     await env.DB.batch([
-      stmt(env, `INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,expires_at)
-        VALUES(?1,?2,?3,?4,'user','active',?5,?6,?6,NULL)`, [id, username, email, await hashPassword(password), free.connections, at]),
+      stmt(env, `INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,expires_at,email_hash)
+        VALUES(?1,?2,?3,?4,'user','active',?5,?6,?6,NULL,?7)`, [id, username, ef.stored, await hashPassword(password), free.connections, at, ef.hash]),
       stmt(env, "INSERT INTO sub_accounts(user_id,plan_id,status,started_at,paid_until,updated_at) VALUES(?1,'free','free',?2,NULL,?2)", [id, at]),
     ]);
   } catch (error) {
@@ -767,8 +771,9 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
     const q = String(url.searchParams.get("q") || "").trim().toLowerCase().slice(0, 60);
     if (q.length < 2) return json({ success: true, users: [] });
     const pattern = "%" + q.replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+    // A full email address is found by its fingerprint (emails are stored encrypted).
     return json({ success: true, users: await rows(env, `SELECT u.id,u.username,u.email,s.status,s.plan_id,s.paid_until FROM users u LEFT JOIN sub_accounts s ON s.user_id=u.id
-      WHERE u.role='user' AND (lower(u.username) LIKE ?1 ESCAPE '\\' OR lower(u.email) LIKE ?1 ESCAPE '\\') ORDER BY u.username LIMIT 20`, [pattern]) });
+      WHERE u.role='user' AND (lower(u.username) LIKE ?1 ESCAPE '\\' OR lower(u.email) LIKE ?1 ESCAPE '\\' OR (?2 IS NOT NULL AND u.email_hash=?2)) ORDER BY u.username LIMIT 20`, [pattern, await blind(env, normalEmail(q))]) });
   }
   if (path === "/admin/subscription-plans" && method === "GET")
     return json({ success: true, enabled: subscriptionsEnabled(env), features: FEATURES, plans: (await rows(env, "SELECT * FROM sub_plans ORDER BY tier")).map(parsePlan) });

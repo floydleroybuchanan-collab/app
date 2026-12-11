@@ -272,3 +272,18 @@ Add your own words to paid-plan reminders and to free-trial reminders, and pick 
 in them. The app popup and the Mr. Charm reminder show your message and "Special offer: code X takes Y% off
 (tiers) until (date)", with a "Renew with Y% off" / "Choose a plan with Y% off" button that fills the code in.
 Which tiers it works on comes from the code itself (Discounts tab → Plans it works on).
+
+## Encryption of personal data (PII_KEY)
+Emails, transaction IDs, customer notes, screenshot captions and rejection/reversal reasons are stored
+encrypted (AES-256-GCM). The service decrypts them only when answering someone allowed to see them, so
+the panel, Mr. Charm, emails, invoices and the app show normal text; money stays owner-only as before.
+Sign-in by email, duplicate checks and searching a full email or transaction ID use keyed fingerprints.
+Searching part of an email no longer matches once encrypted: search the username or the full email.
+
+**Switching it on:** make a key the same way as LINE_SECRET_KEY:
+`[Convert]::ToBase64String((1..32 | ForEach-Object { Get-Random -Maximum 256 }) -as [byte[]])`
+and add it in Cloudflare (Workers & Pages → charmiptv-account-api → Settings → Variables and Secrets →
+Add → Secret) named `PII_KEY`. Save it in your password manager too. **If PII_KEY is lost, encrypted
+emails and notes can never be read again.** Never change it once data is encrypted. Existing data is
+converted automatically, about 100 records a minute. Telegram IDs and @usernames stay readable (they are
+public on Telegram and are the address Mr. Charm sends to).

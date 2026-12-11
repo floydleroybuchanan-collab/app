@@ -6,14 +6,16 @@ import { appControlsAdmin } from './app-controls.js';
 import { subscriptionsAdmin } from './subscriptions.js';
 import { ordersAdmin } from './orders.js';
 import { makeUnlimited, openAccountSql, subscriptionsEnabled } from './subscriptions.js';
+import { blind, emailFields, emailTaken, normalEmail, PII_FIELDS, unsealRows } from './pii.js';
 const PROFILE_KEYS = ["enabled", ...ADMIN_FLAGS, ...Object.keys(ADMIN_LIMITS)];
 const USER_SORTS = { newest: "u.created_at DESC,u.id", oldest: "u.created_at,u.id", alphabetical: "u.username COLLATE NOCASE,u.id", alphabetical_desc: "u.username COLLATE NOCASE DESC,u.id", expires_soon: "u.expires_at IS NULL,u.expires_at,u.id", most_time: "u.expires_at IS NULL DESC,u.expires_at DESC,u.id", last_login: "u.last_login_at DESC,u.id" };
 const INVITE_SORTS = { newest: "i.created_at DESC,i.id", oldest: "i.created_at,i.id", expires_soon: "i.expires_at IS NULL,i.expires_at,i.id", duration: "i.account_duration_days IS NULL,i.account_duration_days,i.id", creator: "creator.username COLLATE NOCASE,i.created_at DESC,i.id" };
 const ADMIN_SORTS = { newest: "u.created_at DESC,u.id", oldest: "u.created_at,u.id", alphabetical: "u.username COLLATE NOCASE,u.id", accounts_created: "st.accounts_created DESC,u.id", last_login: "u.last_login_at DESC,u.id" };
 
 const stmt = (env, sql, values = []) => values.length ? env.DB.prepare(sql).bind(...values) : env.DB.prepare(sql);
-const rows = async (env, sql, values = []) => (await stmt(env, sql, values).all()).results || [];
-const first = (env, sql, values = []) => stmt(env, sql, values).first();
+// Emails are decrypted here, as they are read (see pii.js).
+const rows = async (env, sql, values = []) => unsealRows(env, (await stmt(env, sql, values).all()).results || [], PII_FIELDS);
+const first = async (env, sql, values = []) => { const r = await stmt(env, sql, values).first(); if (r) await unsealRows(env, [r], PII_FIELDS); return r; };
 const changes = result => Number(result?.meta?.changes || 0);
 const allowedBody = (body, keys) => { for (const key of Object.keys(body)) if (!keys.includes(key)) throw policyError(`Unsupported field: ${key}`, 400); };
 const permissionProfile = row => Object.fromEntries(PROFILE_KEYS.map(key => [key, Number(row[key])]));
@@ -53,7 +55,10 @@ async function paged(env, options, from, where, values, columns) {
 function searchWhere(options, where, values, columns) {
   if (!options.search) return;
   values.push(options.pattern);
-  where.push(`(${columns.map(column => `${column} LIKE ?${values.length} ESCAPE '\\'`).join(" OR ")})`);
+  const like = values.length;
+  // Emails are encrypted: a full address is matched by its fingerprint.
+  if (options.emailHash) values.push(options.emailHash);
+  where.push(`(${columns.map(column => `${column} LIKE ?${like} ESCAPE '\\'`).join(" OR ")}${options.emailHash ? ` OR u.email_hash=?${values.length}` : ""})`);
 }
 function creatorWhere(url, auth, where, values, column) {
   const creator = url.searchParams.get("creator");
@@ -111,6 +116,7 @@ export async function handleAdminRequest(request, env, helpers) {
   }
   if (path === "/admin/users" && method === "GET") {
     const options = listingOptions(url, USER_SORTS), values = [now], where = ["?1>=0", "u.role='user'", scope(auth, "a.admin_user_id", values)];
+    options.emailHash = await blind(env, normalEmail(options.search));
     searchWhere(options, where, values, ["u.username", "u.email", "tm.username", "tm.telegram_id", "ti.invite_code", "tc.username", "tc.telegram_id"]);
     creatorWhere(url, auth, where, values, "a.admin_user_id");
     const status = url.searchParams.get("status") || "all";
@@ -271,6 +277,7 @@ export async function handleAdminRequest(request, env, helpers) {
   if (path === "/admin/admins" && method === "GET") {
     if (!auth.isOwner) throw policyError("Only the owner can view and manage the administrator directory.");
     const options = listingOptions(url, ADMIN_SORTS), values = [now], where = ["?1>=0", "u.role='admin'"];
+    options.emailHash = await blind(env, normalEmail(options.search));
     searchWhere(options, where, values, ["u.username", "u.email", "tc.username", "tc.telegram_id"]);
     const status = url.searchParams.get("status") || "all";
     if (["enabled", "disabled"].includes(status)) { values.push(status === "enabled" ? 1 : 0); where.push(`p.enabled=?${values.length}`); }
@@ -307,11 +314,11 @@ export async function handleAdminRequest(request, env, helpers) {
     if (!/^[a-z0-9._-]{3,32}$/.test(username) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 12 || password.length > 256)
       throw policyError("Enter a valid username/email and an administrator password of 12–256 characters.", 400);
     const profile = normalizeAdminProfile(body.permissions || {}), id = crypto.randomUUID();
-    if (await first(env,"SELECT id FROM users WHERE username=?1 OR email=?2",[username,email]))
+    if (await first(env,"SELECT id FROM users WHERE username=?1",[username]) || await emailTaken(env,email))
       throw policyError("That username or email already belongs to an account. Choose Use existing user to add admin access to it.",409);
     const viewingDays=body.viewing_days === undefined ? undefined : body.viewing_days === null ? null : integer(body.viewing_days,1,3650,"Viewing days");
     await env.DB.batch([
-      stmt(env, "INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at) VALUES(?1,?2,?3,?4,'admin',?5,2,?6,?6)", [id, username, email, await hashPassword(password), "active", now]),
+      stmt(env, "INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,email_hash) VALUES(?1,?2,?3,?4,'admin',?5,2,?6,?6,?7)", [id, username, (await emailFields(env, email)).stored, await hashPassword(password), "active", now, (await emailFields(env, email)).hash]),
       stmt(env, `INSERT INTO admin_profiles(user_id,${PROFILE_KEYS.join(",")}) VALUES(?1,${PROFILE_KEYS.map((_, i) => `?${i + 2}`).join(",")})`, [id, ...PROFILE_KEYS.map(key => profile[key])]),
       stmt(env, "INSERT INTO admin_account_stats(admin_user_id) VALUES(?1)", [id]),
       ...(viewingDays === undefined ? [] : [

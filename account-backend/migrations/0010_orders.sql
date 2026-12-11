@@ -162,5 +162,9 @@ CREATE TABLE IF NOT EXISTS sub_broadcast_queue (
 -- People who sent /stopoffers (offers and announcements; plan reminders still come).
 CREATE TABLE IF NOT EXISTS sub_optout (telegram_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
 
+-- Encrypted emails are looked up by a keyed fingerprint (see pii.js).
+ALTER TABLE users ADD COLUMN email_hash TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_hash ON users(email_hash) WHERE email_hash IS NOT NULL;
+
 -- Admins who may approve or reject payments.
 ALTER TABLE admin_profiles ADD COLUMN can_approve_payments INTEGER NOT NULL DEFAULT 0 CHECK (can_approve_payments IN (0,1));
