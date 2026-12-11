@@ -29,3 +29,15 @@ export function configureAppPolicy(raw?: Partial<AppPolicy> | null) {
     support:{whatsapp_url:supportLink(raw?.support?.whatsapp_url,["wa.me","api.whatsapp.com","whatsapp.com","www.whatsapp.com"]),telegram_url:supportLink(raw?.support?.telegram_url,["t.me","telegram.me"])}};
   listeners.forEach(fn=>fn());
 }
+
+/** Screens where something is playing full screen: a required update waits until playback ends. */
+export const PLAYBACK_ROUTES = ["/player", "/multiview"];
+
+/**
+ * Whether the required-update card should be on screen now: never while a channel,
+ * multiview or a VOD title is playing; everywhere else, every time (it cannot be
+ * put off, so it comes back as soon as playback ends).
+ */
+export function requiredUpdateShouldShow(path: string, vodPlaying: boolean): boolean {
+  return !PLAYBACK_ROUTES.includes(path) && !vodPlaying;
+}

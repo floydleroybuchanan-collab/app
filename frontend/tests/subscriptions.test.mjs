@@ -98,3 +98,16 @@ test("update required, version header and support links", async () => {
   assert.match(notice, /UPDATE REQUIRED/); assert.match(notice, /required \? null/);
   assert.match(pay, /Change payment method/); assert.match(pay, /Share\.share\(/); assert.match(pay, /Message us on WhatsApp/);
 });
+
+test("a required update pops up as soon as playback ends, everywhere, and cannot be put off", async () => {
+  const policy = await import("../src/core/appPolicy.ts");
+  for (const path of ["/", "/guide", "/vod", "/search", "/settings", "/channels", "/favorites", "/movies", "/series", "/upgrade"])
+    assert.equal(policy.requiredUpdateShouldShow(path, false), true, path);
+  assert.equal(policy.requiredUpdateShouldShow("/player", false), false, "never over a channel playing");
+  assert.equal(policy.requiredUpdateShouldShow("/multiview", false), false);
+  assert.equal(policy.requiredUpdateShouldShow("/vod", true), false, "never over a VOD title playing");
+  const notice = await text("src/components/AppUpdateNotice.tsx");
+  assert.match(notice, /CharmVodImmersiveChanged/);
+  assert.match(notice, /required \? null/, "no Later button");
+  assert.match(notice, /if \(!required\) setOpen\(false\)/, "Back and the download button cannot close it");
+});

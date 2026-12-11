@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { Alert, DeviceEventEmitter, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import Constants from "expo-constants";
 import { usePathname } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import { useAppPolicy } from "@/src/core/useAppPolicy";
+import { requiredUpdateShouldShow } from "@/src/core/appPolicy";
 import { fonts, glass, glassFocus } from "@/src/theme";
 
 /** Lines shown before the rest is folded behind "Show all", so the card fits a TV without scrolling. */
@@ -26,15 +27,30 @@ export function AppUpdateNotice() {
   const [all, setAll] = useState(false);
   const { width, height } = useWindowDimensions();
   const current = Number(Constants.expoConfig?.android?.versionCode || 0);
+  // The VOD screen says when a movie or episode is playing full screen.
+  const [vodPlaying, setVodPlaying] = useState(false);
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener("CharmVodImmersiveChanged", (value: string) => setVodPlaying(value === "true"));
+    return () => sub.remove();
+  }, []);
+  useEffect(() => { if (path !== "/vod") setVodPlaying(false); }, [path]);
+  const requiredNow = update.required && update.version_code > current && !!update.url;
 
   useEffect(() => {
-    // Never interrupt a live player, a movie, or multiview with an update prompt.
+    if (requiredNow) {
+      // Required: shown whenever nothing is playing, and back every time playback ends.
+      const show = requiredUpdateShouldShow(path, vodPlaying);
+      if (show) setAll(false);
+      setOpen(show);
+      return;
+    }
+    // Optional notice: once per version, only on calm screens, never over playback.
     if (!["/", "/index", "/home", "/settings", "/upgrade", "/pay"].includes(path)) return;
     if (update.version_code <= current || shown.current === update.version_code || !update.url) return;
     shown.current = update.version_code;
     setAll(false);
     setOpen(true);
-  }, [current, path, update]);
+  }, [current, path, requiredNow, update, vodPlaying]);
 
   const lines = useMemo(() => updateNoteLines(update.message), [update.message]);
   const folded = lines.length > PREVIEW_LINES + 1 && !all;
@@ -43,9 +59,10 @@ export function AppUpdateNotice() {
   const required = update.required && update.version_code > current;
   const close = useCallback(() => { if (!required) setOpen(false); }, [required]);
   const download = useCallback(() => {
-    setOpen(false);
+    // A required update stays on screen: coming back without updating shows it again.
+    if (!required) setOpen(false);
     void Linking.openURL(update.url).catch(() => Alert.alert("Download page unavailable", "Try again from Settings > About."));
-  }, [update.url]);
+  }, [required, update.url]);
 
   if (!open) return null;
   // The card never needs more than about three quarters of the screen's height.
@@ -72,7 +89,7 @@ export function AppUpdateNotice() {
               </View>
             ))}
             {folded ? <Text style={styles.more}>+ {lines.length - PREVIEW_LINES} more</Text> : null}
-            {required ? <Text style={styles.more}>Channels are paused until you install this version.</Text> : null}
+            {required ? <Text style={styles.more}>Live TV and Video OnDemand are paused until you install this version. Your account and settings stay as they are.</Text> : null}
           </ScrollView>
           <View style={styles.actions}>
             {folded ? (

@@ -223,3 +223,10 @@ accept FRIEND- codes (no Telegram approval) once that is done.
 - Every invoice (app screen and the PDF/PNG/... copies) shows "Message us directly" with WhatsApp and
   Telegram. WhatsApp comes from App controls → WhatsApp link; Telegram comes from App controls or, if
   empty, the owner's Telegram username saved under Admins → Telegram.
+
+## Required updates from 2.8 on (new app)
+The 2.8 app handles a required update itself: while a channel, multiview or a VOD title is playing
+nothing interrupts; the moment playback ends (back in VOD menus, the Guide, Home, Search or anywhere)
+the update card appears with no Later button, Back cannot close it, and it comes back every time
+playback ends, until the new version is installed. This does not apply to 2.7.1 and older apps already
+installed (they cannot be changed remotely): for those, choose Soft or Strict in App controls.
