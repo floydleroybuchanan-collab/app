@@ -234,3 +234,24 @@ test("with paid plans off, accounts whose time ends are still deleted as before"
   f.user("other"); await f.request("/me", { token: f.token("other") });
   assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM users WHERE id=?").get(u.id).n, 0);
 });
+
+test("unlimited accounts keep full access with no end date; Unlimited set later does the same", async () => {
+  const f = on(fixture());
+  f.user("forever", { created_at: NOW() - 100 * DAY, expires_at: null, max_sessions: 3 });
+  f.user("timed", { created_at: NOW() - 100 * DAY, expires_at: NOW() + 20 * DAY });
+  const forever = (await f.request("/me/entitlements", { token: f.token("forever") })).body.entitlements;
+  assert.equal(forever.status, "legacy"); assert.equal(forever.paid_until, null);
+  assert.ok(forever.features.includes("supplied_channels") && forever.features.includes("vod"));
+  assert.equal(f.db.prepare("SELECT max_sessions FROM users WHERE username='forever'").get().max_sessions, 3, "device limit unchanged");
+  assert.equal((await f.request("/me/entitlements", { token: f.token("timed") })).body.entitlements.status, "free");
+
+  // A new invitee has no end date either, but is never treated as unlimited.
+  const code = (await f.invite(f.ownerToken, { account_duration_days: 30 })).body.invite.invite_code;
+  const reg = await f.request("/auth/register", { method: "POST", body: { invite_code: code, username: "fresh", email: "fresh@example.test", password: PASSWORD } });
+  assert.equal((await f.request("/me/entitlements", { token: reg.body.token })).body.entitlements.status, "free");
+
+  // The owner sets a customer to Unlimited after launch.
+  assert.equal((await f.request("/admin/users/" + reg.body.user.id, { method: "PATCH", token: f.ownerToken, body: { expires_at: null } })).status, 200);
+  const after = (await f.request("/me/entitlements", { token: reg.body.token })).body.entitlements;
+  assert.equal(after.status, "legacy"); assert.equal(after.paid_until, null);
+});

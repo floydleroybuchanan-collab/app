@@ -10,7 +10,7 @@ const FEATURE_LABELS = {
   priority_support: "Priority support",
   early_access: "Early access",
 };
-const STATUS_TEXT = { free: "Free", trial: "Trial", active: "Paid", legacy: "Member (from before plans)" };
+const STATUS_TEXT = { free: "Free", trial: "Trial", active: "Paid", legacy: "Unlimited (full access)" };
 const money = (cents, currency = "USD") => { try { return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(cents / 100); } catch { return (cents / 100).toFixed(2) + " " + currency; } };
 function table(section, headers, rowsData, render) {
   const wrap = el("div", undefined, "table-wrap"), t = el("table"), head = el("thead"), tr = el("tr");
@@ -64,7 +64,7 @@ async function plansOverview(body, ticket) {
   ]) { const p = el("p"); p.append(badge(ok ? "active" : "disabled"), document.createTextNode(` ${label}: ${text}`)); box.append(p); }
   body.append(box);
   const stats = el("div", undefined, "stats");
-  const tiles = [["free", "Free accounts"], ["trial", "On a trial"], ["active", "Paid"], ["legacy", "Admins (full access)"], ["not_checked_in", "Not signed in since switch-on"]];
+  const tiles = [["free", "Free accounts"], ["trial", "On a trial"], ["active", "Paid"], ["legacy", "Unlimited and admins (full access)"], ["not_checked_in", "Not signed in since switch-on"]];
   for (const [key, label] of tiles) { const tile = el("div", undefined, "card stat"); tile.append(el("strong", String(data.accounts[key] || 0)), el("span", label)); stats.append(tile); }
   for (const [value, label] of [[data.expiring7, "Trials and plans ending within 7 days"], [data.open_tasks, "Open line tasks (To-do)"], [data.unused_codes, "Unused gift codes"]]) {
     const tile = el("div", undefined, "card stat"); tile.append(el("strong", String(value)), el("span", label)); stats.append(tile);
@@ -202,7 +202,7 @@ function addTimeDialog(u, plans) {
 async function plansSubscriptions(body, ticket) {
   const [data, plans] = await Promise.all([api("/admin/subscriptions?status=" + subStatus), plansList()]); if (ticket !== generation) return;
   const bar = el("div", undefined, "toolbar");
-  const status = select(bar, "Show", "status", [["all", "Everyone"], ["free", "Free"], ["trial", "On a trial"], ["active", "Paid"], ["legacy", "Admins (full access)"], ["expiring7", "Ending within 7 days"]], subStatus);
+  const status = select(bar, "Show", "status", [["all", "Everyone"], ["free", "Free"], ["trial", "On a trial"], ["active", "Paid"], ["legacy", "Unlimited and admins (full access)"], ["expiring7", "Ending within 7 days"]], subStatus);
   status.addEventListener("change", () => { subStatus = status.value; run(() => loadPlans()); });
   bar.append(button("Add time to an account", () => { const b = openDialog("Add time", "Find the account first."); accountPicker(b, (u) => addTimeDialog(u, plans)); }, "primary"), button("Refresh", () => loadPlans()));
   body.append(bar);

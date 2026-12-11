@@ -86,14 +86,18 @@ export async function plansStartedAt(env) {
 /**
  * The subscription row for an account; created on first use. When paid plans
  * are switched on, every customer account starts on the free plan (existing
- * ones included) and pays for more. Admins are "members": they keep
- * everything until their own account end date.
+ * ones included) and pays for more. "Members" keep everything: admins (until
+ * their own end date) and customer accounts the owner had set to unlimited
+ * before the switch (no end date, for good).
  */
 async function ensureAccount(env, user, at) {
   const existing = await first(env, "SELECT * FROM sub_accounts WHERE user_id=?1", [user.id]);
   if (existing) return existing;
-  await plansStartedAt(env);
-  const legacy = user.role === "admin";
+  const started = await plansStartedAt(env);
+  // New accounts made after the switch also have no end date, but they get their
+  // free-plan row when they are made, so only accounts from before reach this.
+  const unlimitedBefore = (user.expires_at === null || user.expires_at === undefined) && Number(user.created_at || 0) <= started;
+  const legacy = user.role === "admin" || unlimitedBefore;
   if (legacy) await run(env, `INSERT OR IGNORE INTO sub_accounts(user_id,plan_id,status,started_at,paid_until,updated_at)
     VALUES(?1,'legacy','legacy',?2,?3,?2)`, [user.id, at, user.expires_at === null || user.expires_at === undefined ? null : Number(user.expires_at)]);
   else await run(env, "INSERT OR IGNORE INTO sub_accounts(user_id,plan_id,status,started_at,paid_until,updated_at) VALUES(?1,'free','free',?2,NULL,?2)", [user.id, at]);
@@ -211,6 +215,16 @@ export async function removeTime(env, userId, months, actor, reason) {
     await lineTask(env, userId, "extend", account.plan_id, until, "Shorten the line to this date (" + (reason || "time removed") + ")");
   await event(env, userId, actor, "time_removed", { months, until, reason });
   return { ended: false, paid_until: until };
+}
+
+/** The owner set a customer to Unlimited while paid plans are on: full access, no end date. */
+export async function makeUnlimited(env, userId, actor) {
+  if (!subscriptionsEnabled(env)) return;
+  const at = now();
+  await run(env, `INSERT INTO sub_accounts(user_id,plan_id,status,started_at,paid_until,updated_at) VALUES(?1,'legacy','legacy',?2,NULL,?2)
+    ON CONFLICT(user_id) DO UPDATE SET plan_id='legacy',status='legacy',paid_until=NULL,updated_at=excluded.updated_at`, [userId, at]);
+  // Their device limit stays what the owner set (Users → Manage).
+  await event(env, userId, actor, "made_unlimited", null);
 }
 
 /** Put an account on a paid plan until an exact date (no payment recorded). */

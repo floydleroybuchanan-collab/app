@@ -141,7 +141,7 @@ async function loadView() {
   pager.append(prev,el("span","Page "+pagination.page+" of "+pagination.pages+" · "+pagination.total+" records"),next);section.append(pager);
   if(view==="admins")section.append(el("p","Created/active/ended counts refer to direct admin-invite accounts. Referrals are shown separately. Deleted viewers leave anonymous totals only. Historical creator attribution is recovered only where the original invitation record still exists.","help"));
 }
-const PLAN_STATUS={free:"Free",trial:"Free trial",active:"Paid",legacy:"Admin (full access)"};
+const PLAN_STATUS={free:"Free",trial:"Free trial",active:"Paid",legacy:"Unlimited (full access)"};
 function planText(p){return (p.status==="active"?p.name+" · Paid":PLAN_STATUS[p.status]||p.status)+(p.paid_until?" · ends "+new Date(p.paid_until*1000).toLocaleDateString():"");}
 function userRow(u) {
   const actions=el("div",undefined,"actions");actions.append(button("Manage",()=>editUser(u)));if(permitted("can_manage_bot"))actions.append(button("Telegram",()=>editTelegramContact(u,"users")));

@@ -5,7 +5,7 @@ import { botAdmin } from './bot-admin.js';
 import { appControlsAdmin } from './app-controls.js';
 import { subscriptionsAdmin } from './subscriptions.js';
 import { ordersAdmin } from './orders.js';
-import { openAccountSql, subscriptionsEnabled } from './subscriptions.js';
+import { makeUnlimited, openAccountSql, subscriptionsEnabled } from './subscriptions.js';
 const PROFILE_KEYS = ["enabled", ...ADMIN_FLAGS, ...Object.keys(ADMIN_LIMITS)];
 const USER_SORTS = { newest: "u.created_at DESC,u.id", oldest: "u.created_at,u.id", alphabetical: "u.username COLLATE NOCASE,u.id", alphabetical_desc: "u.username COLLATE NOCASE DESC,u.id", expires_soon: "u.expires_at IS NULL,u.expires_at,u.id", most_time: "u.expires_at IS NULL DESC,u.expires_at DESC,u.id", last_login: "u.last_login_at DESC,u.id" };
 const INVITE_SORTS = { newest: "i.created_at DESC,i.id", oldest: "i.created_at,i.id", expires_soon: "i.expires_at IS NULL,i.expires_at,i.id", duration: "i.account_duration_days IS NULL,i.account_duration_days,i.id", creator: "creator.username COLLATE NOCASE,i.created_at DESC,i.id" };
@@ -223,6 +223,8 @@ export async function handleAdminRequest(request, env, helpers) {
       ]);
       // A member from before paid plans keeps everything until this date, so their plan follows it.
       if (expiry !== user.expires_at) await stmt(env, "UPDATE sub_accounts SET paid_until=?2 WHERE user_id=?1 AND status='legacy'", [user.id, expiry]).run().catch(() => {});
+      // Paid plans on: "Unlimited" (owner only, checked above) means full access for good.
+      if (body.expires_at === null) await makeUnlimited(env, user.id, auth.user.id);
       await audit(env, user.id, auth.user.id, "user_updated", JSON.stringify({ status, max_sessions: sessions, expires_at: expiry }));
       return json({ success: true, message: "User updated." });
     }

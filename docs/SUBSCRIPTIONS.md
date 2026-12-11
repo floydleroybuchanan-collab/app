@@ -22,8 +22,10 @@ service and the app behave exactly like 2.7.1.
   plan's time. `/checkout` answers "not set up yet" until a provider is connected.
 - **Expiry**: ended trials and plans return to the free tier (accounts are kept). A
   scheduled job sweeps every minute.
-- **Existing customers**: at switch-on every customer account starts on the free plan.
-  Only admin accounts are *legacy* members, with every feature until their own end date.
+- **Existing customers**: at switch-on every customer account starts on the free plan, except
+  accounts set to **Unlimited**: they keep full access with no end date, for good. Admin accounts
+  also keep everything (until their own end date). Setting a customer to Unlimited in Users →
+  Manage later (owner) gives the same permanent full access.
 
 ## App (needs the new app version)
 - Settings → Account → **Plans & Upgrade**: current plan, free trial, all plans, gift
