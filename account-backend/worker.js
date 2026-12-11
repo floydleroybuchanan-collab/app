@@ -3,6 +3,7 @@ import { appControls, recordServiceError } from './app-controls.js';
 import { webhook, botScheduled } from './bot-telegram.js';
 import { registerInvitedAccount } from "./registration-service.js";
 import { buildReferralSummary, createReferralInvitation, deleteReferralHistory, releaseReferralForAccount } from "./referral-service.js";
+import { ordersRoute, sweepOrders } from "./orders.js";
 import { entitlements, openSignup, redeemCode, startTrial, subscriptionSources, subscriptionsEnabled, sweepSubscriptions } from "./subscriptions.js";
 const DAY = 86400;
 const SESSION_DAYS = 30;
@@ -71,6 +72,11 @@ export default {
         if (!auth.ok) return auth.response;
         return json({ success: true, entitlements: await redeemCode(env, auth.user, await safeJson(request)) });
       }
+      if ((path === "/orders" || path.startsWith("/orders/")) && subscriptionsEnabled(env)) {
+        const auth = await requireUser(request, env);
+        if (!auth.ok) return auth.response;
+        return await ordersRoute(request, env, auth.user, { json, safeJson });
+      }
       if (path === "/auth/signup" && request.method === "POST") return await openSignup(request, env, { safeJson, json, hashPassword, issueSession, publicUser, audit });
       if (path === "/checkout" && request.method === "POST" && subscriptionsEnabled(env)) {
         // Card, crypto and other providers plug in here once chosen.
@@ -134,6 +140,7 @@ export default {
     ctx.waitUntil(purgeExpiredAccounts(env, 1000));
     ctx.waitUntil(botScheduled(env));
     ctx.waitUntil(sweepSubscriptions(env));
+    ctx.waitUntil(sweepOrders(env));
   },
 };
 

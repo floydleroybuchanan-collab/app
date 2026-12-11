@@ -35,13 +35,24 @@ service and the app behave exactly like 2.7.1.
 
 ## Switching on (owner)
 1. Release the app version that includes this work, and let people update.
-2. Apply the database change: `wrangler d1 migrations apply charmiptv-accounts --remote`
-   (or run `account-backend/migrations/0009_subscriptions.sql`).
+2. Apply the database changes **before** deploying this account Worker code:
+   `wrangler d1 migrations apply charmiptv-accounts --remote`
+   (or run `0009_subscriptions.sql`, then `0010_orders.sql`).
+   0010 adds the `can_approve_payments` admin permission column; the new code
+   writes it whenever an admin is added or edited, so without 0010 those fail.
 3. Set secrets/vars on the account Worker:
    - `LINE_SECRET_KEY` — 32 random bytes, base64 (needed for customer lines).
    - `SUBSCRIPTIONS=on`; optional `OPEN_SIGNUP=on`, `TRIAL_DAYS=7`, `TRIAL_PLAN=tier1`,
      `SIGNUP_PER_IP_DAY=3`, `SHARED_SOURCES=off`, `PAYMENT_METHODS=Card,Crypto`.
-4. Deploy the account Worker.
+   - Pay with a reference (all optional): `ORDER_HOURS=48` (how long an unpaid invoice stays open),
+     `ADMIN_PANEL_URL` (link in alerts), `PAYMENT_ALERT_CHAT_ID` (a private Telegram group for
+     alerts, besides each approver's private chat), and for email `PROOF_EMAIL_TO` +
+     `PROOF_EMAIL_FROM` + a `send_email` binding named `PROOF_MAILER` (Cloudflare Email Routing:
+     needs a domain on Cloudflare, and the To address must be a verified destination).
+4. Deploy the account Worker, then the admin panel Worker.
+5. In the admin panel: Payment proofs → Ways to pay → add each way customers pay.
+   Give trusted admins "Check payment proofs" in their permissions, and have each of them
+   link Telegram to their admin account so Mr. Charm can alert them.
 
 ## Admin panel: Plans & Lines (owner only)
 Your admin panel has a new **Plans & Lines** area:
@@ -70,6 +81,35 @@ Your admin panel has a new **Plans & Lines** area:
 | `GET /admin/subscription-summary`, `GET /admin/subscription-users?q=` | Overview, find an account |
 | `GET /admin/subscription-tasks` and `POST …/:id/done` | Line work for the reseller panel |
 
+## Pay with a reference (manual payments)
+1. App → Settings → Plans & Upgrade → **Pay for a plan**: choose a plan and a way to pay. The
+   invoice reference is `CM-<account code>-<invoice code>`: the account code is the same on all of
+   that customer's invoices; the invoice code is new each time. Invoices stay open `ORDER_HOURS`.
+2. The customer pays outside the app with the reference in the payment note, then types the
+   transaction ID in the app, and/or sends a screenshot to Mr. Charm (the invoice's QR code opens
+   Mr. Charm set up for that invoice; or put the reference in the photo caption).
+3. The owner and admins with "Check payment proofs" get a Telegram alert (with the screenshot and
+   Approve / Reject buttons); the owner also gets an email if set up. Every alert says to check the
+   money arrived in the account: screenshots and transaction IDs can be faked.
+4. Approve (panel: tick "I saw the money arrive"; Mr. Charm: "Yes, money received") adds the
+   plan's time once and tells the customer. Reject needs a reason, which the customer sees.
+5. The panel flags a transaction ID used on another invoice, no proof, an account under a day old,
+   and earlier rejected payments. Screenshots are never stored by us: only Telegram's file id,
+   fetched through the account service for logged-in approvers, and forgotten 30 days after a decision.
+
+Mr. Charm commands for approvers (private chat): `/orders`, `/approve REF`, `/reject REF reason`,
+`/grant USERNAME PLAN [MONTHS]`. Customers: `/plans`, `/myinvoices`.
+
+| Route | Who | Use |
+|---|---|---|
+| `GET /orders` | customer | Their invoices, ways to pay, plans, account code, Mr. Charm name |
+| `POST /orders` | customer | New invoice `{plan_id, method_id}` (same choice → same open invoice) |
+| `POST /orders/:ref/paid` / `cancel` | customer | Send the transaction ID / cancel an unpaid invoice |
+| `GET /admin/orders?status=&q=`, `GET /admin/orders/:ref` | approvers | List, details, warnings |
+| `GET /admin/orders/:ref/proofs/:id/image` | approvers | A screenshot (through the service) |
+| `POST /admin/orders/:ref/approve` `{confirmed:true}` / `reject` `{reason}` | approvers | Decide |
+| `GET/POST /admin/payment-methods`, `PUT …/:id` | owner edits | Ways to pay |
+
 ## Still to do
-- Payment providers (card, crypto, others) and the phone checkout QR code.
+- Automatic payment providers (Skrill, Revolut Business, card, crypto) that approve by themselves.
 - A reseller-API adapter once the reseller is chosen.

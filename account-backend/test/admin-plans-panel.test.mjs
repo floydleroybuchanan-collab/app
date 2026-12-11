@@ -35,12 +35,12 @@ function harness(responses) {
     const path = url.replace("https://api.test", "").split("?")[0];
     calls.push([options.method || "GET", path]);
     const answer = typeof responses[path] === "function" ? responses[path](options) : responses[path] || { success: true };
-    return { ok: true, status: 200, json: async () => answer };
+    return { ok: true, status: 200, json: async () => answer, blob: async () => ({ type: "image/png" }) };
   };
   const storage = { getItem: () => "tok", setItem() {}, removeItem() {} };
   const context = vm.createContext({ Node, document, fetch, sessionStorage: storage, localStorage: storage, navigator: {}, console, confirm: () => true,
-    setTimeout, clearTimeout, URLSearchParams, Intl, Date, Math, Number, String, Object, JSON, Promise, encodeURIComponent });
-  for (const file of ["panel.client.js", "plans.client.js"]) vm.runInContext(readFileSync(new URL(`../../admin-panel/${file}`, import.meta.url), "utf8"), context, { filename: file });
+    setTimeout, clearTimeout, URLSearchParams, location: { hash: "" }, URL: { createObjectURL: () => "blob:proof", revokeObjectURL() {} }, Intl, Date, Math, Number, String, Object, JSON, Promise, encodeURIComponent });
+  for (const file of ["panel.client.js", "plans.client.js", "payments.client.js"]) vm.runInContext(readFileSync(new URL(`../../admin-panel/${file}`, import.meta.url), "utf8"), context, { filename: file });
   return { context, byId, calls };
 }
 
@@ -98,4 +98,57 @@ test("saving a free-tier line sends the right request", async () => {
   for (const fn of formNode.listeners.submit) await fn({ preventDefault() {} });
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(sent.free_tier, true); assert.equal(sent.kind, "xtream"); assert.equal(sent.username, "freeone"); assert.equal(sent.connections, 10);
+});
+
+const ORDER = { reference: "CM-JK7Q-4F2XAB", plan_id: "tier1", plan_name: "Just Friends", months: 3, amount_cents: 2100, currency: "USD", method_id: "m1", method_name: "Skrill",
+  status: "submitted", txn_id: "7F3K29QX", created_at: 1800000000, expires_at: 1800172800, submitted_at: 1800001000, decided_at: null, decision_note: "", customer_note: "" };
+const PAYMENTS = {
+  "/admin/orders": { success: true, counts: { submitted: 1 }, alerts: { telegram: true, email: false },
+    orders: [{ ...ORDER, username: "jake", user_id: "u1", proofs: 2, proof_ids: [4, 5], duplicate_txn: true }] },
+  "/admin/orders/CM-JK7Q-4F2XAB": { success: true, order: { ...ORDER, decided_by: null }, user: { id: "u1", username: "jake", email: "j@x.test", created_at: 1800000000 },
+    warnings: [{ code: "duplicate_txn", text: "This transaction ID was also used on CM-AAAA-BBBBBB (approved)." }], history: [],
+    proofs: [{ id: 4, source: "telegram", caption: "", created_at: 1800001000, has_image: true, deleted: false }, { id: 5, source: "telegram", caption: "txn 7F3K29QX", created_at: 1800001000, has_image: false, deleted: false }] },
+  "/admin/payment-methods": { success: true, kinds: ["manual", "crypto", "card", "bank", "wallet"], methods: [{ id: "m1", name: "Skrill", kind: "wallet", details: "pay@x.test", instructions: "", active: true, sort: 0 }] },
+};
+
+test("Payment proofs: every tab renders, thumbnails load, and approving sends the money confirmation", async () => {
+  let approved = null;
+  const h = harness({ ...PAYMENTS, "/admin/me": { success: true, admin: { id: "o", username: "owner", is_owner: true, permissions: {} } }, "/admin/creators": { success: true, creators: [] }, "/admin/orders/CM-JK7Q-4F2XAB/approve": (o) => { approved = JSON.parse(o.body); return { success: true }; } });
+  const { context, byId } = h;
+  // Let the panel finish its own start-up sign-in first, then open Payment proofs.
+  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+  vm.runInContext("admin={id:'o',username:'owner',is_owner:true,permissions:{}};view='payments'", context);
+  for (const tab of ["submitted", "open", "approved", "rejected", "expired", "all", "methods"]) {
+    vm.runInContext(`payTab=${JSON.stringify(tab)}`, context);
+    await vm.runInContext("loadPayments()", context);
+    await new Promise((r) => setTimeout(r, 0));
+    const text = byId("content").textContent;
+    assert.ok(text.includes("Payment proofs"), tab);
+    const buttons = byId("content").all().filter((n) => n.tagName === "button" && !["Needs checking", "Waiting for payment", "Approved", "Rejected", "Expired", "All", "Ways to pay", "Search"].includes(n._text));
+    for (const b of buttons) {
+      byId("dialog").open = false;
+      for (const fn of b.listeners.click || []) await fn();
+      await new Promise((r) => setTimeout(r, 0));
+      for (const id of ["notice", "dialogError"]) assert.equal(byId(id).className.includes("error"), false, `${tab}: ${b._text || b.title} → ${byId(id)._text}`);
+    }
+  }
+  vm.runInContext("payTab='submitted'", context);
+  await vm.runInContext("loadPayments()", context);
+  await new Promise((r) => setTimeout(r, 0));
+  const thumbs = byId("content").all().filter((n) => n.className === "proof-thumb");
+  assert.equal(thumbs.length, 2); assert.equal(thumbs[0].children[0].src, "blob:proof");
+  assert.ok(h.calls.some(([m, p]) => p === "/admin/orders/CM-JK7Q-4F2XAB/proofs/4/image"));
+
+  await vm.runInContext("orderDetails('CM-JK7Q-4F2XAB')", context);
+  const dialog = byId("dialogBody");
+  assert.match(dialog.textContent, /Warning: This transaction ID was also used/);
+  assert.match(dialog.textContent, /saw \$21\.00 arrive|saw US\$21\.00 arrive|saw 21/);
+  const forms = dialog.all().filter((n) => n.tagName === "form");
+  const confirm = forms[0].all().find((n) => n.name === "confirmed");
+  assert.equal(confirm.required, true);
+  confirm.checked = true;
+  forms[0].elements = { confirmed: confirm, note: forms[0].all().find((n) => n.name === "note") };
+  for (const fn of forms[0].listeners.submit) await fn({ preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(approved, { confirmed: true, note: "" });
 });

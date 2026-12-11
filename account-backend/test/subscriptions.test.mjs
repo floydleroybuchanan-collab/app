@@ -155,13 +155,14 @@ test("the scheduled job sweeps due plans only when switched on", async () => {
 });
 
 test("free accounts get only the owner's free-tier line(s), spread evenly; paid accounts never get it", async () => {
-  const f = on(fixture(), { SIGNUP_PER_IP_DAY: "20" });
+  const f = on(fixture(), { SIGNUP_PER_IP_DAY: "40" });
   const add = (body) => f.request("/admin/subscription-lines", { method: "POST", token: f.ownerToken, body });
   const one = await add({ free_tier: true, kind: "xtream", server_url: "http://free.example.test", username: "freeone", password: "pw1", connections: 10, label: "Free A" });
   assert.equal(one.status, 201); assert.equal(one.body.line.role, "free"); assert.equal(one.body.line.status, "active"); assert.equal(one.body.line.user_id, null);
   assert.equal(one.body.line.hint, "free.example.test · fre•••");
   const users = [];
-  for (let i = 0; i < 6; i++) users.push((await signup(f, "freeuser" + i)).body.token);
+  // 24 accounts: the chance all land on one of two lines is about 1 in 8 million.
+  for (let i = 0; i < 24; i++) users.push((await signup(f, "freeuser" + i)).body.token);
   for (const t of users) {
     const access = await f.request("/content/access", { token: t });
     assert.equal(access.status, 200); assert.equal(access.body.content.sources.length, 1);

@@ -56,6 +56,13 @@ type AccountEnvelope = {
   referral?: ReferralSummary;
   invitation?: ReferralInvitation;
   content?: ManagedContentAccess;
+  /** Pay for a plan (checked with sanitizeOrder / sanitizeOrdersPayload before use). */
+  order?: unknown;
+  orders?: unknown;
+  methods?: unknown;
+  plans?: unknown;
+  account_code?: string;
+  bot_username?: string | null;
 };
 
 export type AccountApiResult = {
@@ -175,6 +182,20 @@ export function startTrialRequest(token: string, deviceId?: string | null): Prom
 
 export function redeemCodeRequest(token: string, code: string): Promise<AccountApiResult> {
   return accountRequest("/redeem", { method: "POST", body: JSON.stringify({ code: code.trim() }) }, token);
+}
+
+/** Pay for a plan: invoices with a reference unique to this account. */
+export function listOrdersRequest(token: string): Promise<AccountApiResult> {
+  return accountRequest("/orders", { method: "GET" }, token);
+}
+export function createOrderRequest(token: string, planId: string, methodId: string): Promise<AccountApiResult> {
+  return accountRequest("/orders", { method: "POST", body: JSON.stringify({ plan_id: planId, method_id: methodId }) }, token);
+}
+export function markOrderPaidRequest(token: string, reference: string, txnId: string): Promise<AccountApiResult> {
+  return accountRequest(`/orders/${encodeURIComponent(reference)}/paid`, { method: "POST", body: JSON.stringify({ txn_id: txnId.trim() }) }, token);
+}
+export function cancelOrderRequest(token: string, reference: string): Promise<AccountApiResult> {
+  return accountRequest(`/orders/${encodeURIComponent(reference)}/cancel`, { method: "POST", body: "{}" }, token);
 }
 
 /** Free-tier sign-up without an invitation (only where the service allows it). */

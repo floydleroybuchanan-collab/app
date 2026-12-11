@@ -1,6 +1,7 @@
 import {supportContacts} from './telegram-contacts.js';
 import {brandText,brandedTelegramBody} from './branding.js';
 import {now,q,rows,settings,content,event,member,assignToken,fail} from './bot-store.js';
+import {paymentUpdate} from './bot-payments.js';
 import {handleGroupJoinRequest,recordGroupAdmission,maintainGroupInvites,createGroupInvite,revokeGroupInvite} from './bot-group-invites.js';
 export const isMember=m=>['member','administrator','creator'].includes(m.status)||(m.status==='restricted'&&m.is_member===true);
 export async function telegram(env,method,body){
@@ -187,8 +188,12 @@ export async function handleUpdate(env,u,s){
  }
  const cb=u.callback_query,m=cb?.message||u.message,user=cb?.from||m?.from;
  if(!m||!user||user.is_bot||m.sender_chat)return;
- const privateChat=m.chat.type==='private';if(!privateChat&&String(m.chat.id)!==s.group_id)return;
+ const privateChat=m.chat.type==='private';
+ // Approve/Reject buttons also work in the optional payment alert group.
+ const alertChat=!privateChat&&!!cb&&!!env.PAYMENT_ALERT_CHAT_ID&&String(m.chat.id)===String(env.PAYMENT_ALERT_CHAT_ID);
+ if(!privateChat&&!alertChat&&String(m.chat.id)!==s.group_id)return;
  if(cb)await telegram(env,'answerCallbackQuery',{callback_query_id:cb.id});
+ if(alertChat){await member(env,user);await paymentUpdate(env,String(user.id),u,m,'',cb,false,String(m.chat.id));return;}
  const text=u.message?.text||'';if(!privateChat&&!cb&&!/\bmr\.?\s*charm\b/i.test(text)&&!/^\/help(?:@\w+)?(?:\s|$)/i.test(text))return;
  const id=String(user.id);await member(env,user);
  if(!privateChat)env={...env,BOT_GROUP_REPLY:{chat_id:s.group_id,user_id:id,callback_query_id:cb?.id,message_thread_id:m.message_thread_id}};
@@ -199,6 +204,8 @@ export async function handleUpdate(env,u,s){
  const cmd=cb?.data||intent(text);
  if(cmd==='help'&&(text.startsWith('/')||/mr\.?\s*charm/i.test(text)||cb))await q(env,'DELETE FROM bot_conversations WHERE telegram_id=?1',id).run();
  try{
+  // Paid plans: payment proofs, invoice links and the admins' payment commands.
+  if(await paymentUpdate(env,id,u,m,text,cb,privateChat))return;
   if(!privateChat&&!cb&&cmd==='help'&&m.message_id){
    const acknowledgment=await content(env,'acknowledgment');
    const cleanup=await telegram(env,'sendMessage',{chat_id:s.group_id,text:acknowledgment.enabled&&acknowledgment.body.trim()?plain(acknowledgment.body.replaceAll('{name}',user.first_name)):'Here is your Mr. Charm help menu.',reply_parameters:{message_id:m.message_id},reply_markup:{remove_keyboard:true,selective:true},...(m.message_thread_id?{message_thread_id:m.message_thread_id}:{})});

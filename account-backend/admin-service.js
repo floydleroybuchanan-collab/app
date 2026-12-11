@@ -4,6 +4,7 @@ import {accountContact,saveAccountContact} from './telegram-contacts.js';
 import { botAdmin } from './bot-admin.js';
 import { appControlsAdmin } from './app-controls.js';
 import { subscriptionsAdmin } from './subscriptions.js';
+import { ordersAdmin } from './orders.js';
 const PROFILE_KEYS = ["enabled", ...ADMIN_FLAGS, ...Object.keys(ADMIN_LIMITS)];
 const USER_SORTS = { newest: "u.created_at DESC,u.id", oldest: "u.created_at,u.id", alphabetical: "u.username COLLATE NOCASE,u.id", alphabetical_desc: "u.username COLLATE NOCASE DESC,u.id", expires_soon: "u.expires_at IS NULL,u.expires_at,u.id", most_time: "u.expires_at IS NULL DESC,u.expires_at DESC,u.id", last_login: "u.last_login_at DESC,u.id" };
 const INVITE_SORTS = { newest: "i.created_at DESC,i.id", oldest: "i.created_at,i.id", expires_soon: "i.expires_at IS NULL,i.expires_at,i.id", duration: "i.account_duration_days IS NULL,i.account_duration_days,i.id", creator: "creator.username COLLATE NOCASE,i.created_at DESC,i.id" };
@@ -73,6 +74,7 @@ export async function handleAdminRequest(request, env, helpers) {
   if (path === '/admin/app-settings') return appControlsAdmin(request,env,auth,helpers);
   if (path.startsWith('/admin/bot/')) return botAdmin(request,env,auth,helpers);
   if (path.startsWith('/admin/subscription')) return subscriptionsAdmin(request,env,auth,helpers);
+  if (path.startsWith('/admin/orders') || path.startsWith('/admin/payment-methods')) return ordersAdmin(request,env,auth,helpers);
   if (path === "/admin/me" && method === "GET") return json({ success: true, admin: { ...publicUser(auth.user), is_owner: auth.isOwner, permissions: permissionProfile(auth.profile) } });
 
   const contactRoute=path.match(/^\/admin\/(users|admins)\/([^/]+)\/telegram$/);

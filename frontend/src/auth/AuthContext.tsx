@@ -2,7 +2,11 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AppState, NativeModules, Platform } from "react-native";
 
 import {
+  cancelOrderRequest,
+  createOrderRequest,
   generateReferralInvite,
+  listOrdersRequest,
+  markOrderPaidRequest,
   deleteReferralInviteHistory,
   getCurrentAccount,
   getEntitlements,
@@ -24,6 +28,15 @@ import { storage } from "@/src/utils/storage";
 import { forgetRememberedLogin, saveRememberedLogin } from "./rememberedLogin";
 import { sanitizeEntitlements, setEntitlements, UNRESTRICTED, type Entitlements } from "@/src/core/entitlements";
 import { reloadPlaylistCatalog } from "@/src/source.native";
+import { sanitizeOrder, sanitizeOrdersPayload, type Order, type OrdersPayload } from "@/src/core/orders";
+
+/** Pay for a plan: one call shape for the screen. */
+export type PaymentAction =
+  | { kind: "list" }
+  | { kind: "create"; planId: string; methodId: string }
+  | { kind: "paid"; reference: string; txnId: string }
+  | { kind: "cancel"; reference: string };
+export type PaymentResult = { payload: OrdersPayload | null; order: Order | null; error: string | null };
 
 export const ACCOUNT_SESSION_TOKEN_KEY = "charm_account_session_token_v1";
 const SESSION_RECHECK_MS = 5 * 60_000;
@@ -87,6 +100,8 @@ type AuthContextValue = {
   refreshEntitlements: () => Promise<void>;
   startTrial: () => Promise<string | null>;
   redeemCode: (code: string) => Promise<string | null>;
+  /** Invoices for Pay for a plan. A newly approved payment refreshes the plan and channels. */
+  payments: (action: PaymentAction) => Promise<PaymentResult>;
   /** Free-tier sign-up without an invitation (where the service allows it). */
   signUp: (username: string, email: string, password: string) => Promise<string | null>;
 };
@@ -333,6 +348,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return null;
   }, [applyEntitlements, refreshContent]);
 
+  const lastApprovalRef = useRef<number | null>(null);
+  const payments = useCallback(async (action: PaymentAction): Promise<PaymentResult> => {
+    const token = tokenRef.current;
+    if (!token) return { payload: null, order: null, error: "Please sign in again." };
+    const result = action.kind === "list" ? await listOrdersRequest(token)
+      : action.kind === "create" ? await createOrderRequest(token, action.planId, action.methodId)
+      : action.kind === "paid" ? await markOrderPaidRequest(token, action.reference, action.txnId)
+      : await cancelOrderRequest(token, action.reference);
+    if (result.response?.status === 401) {
+      await clearLocalSession("Your session expired or was revoked. Please sign in again.");
+      return { payload: null, order: null, error: "Your session expired." };
+    }
+    if (!result.response?.ok || !result.data.success) {
+      return { payload: null, order: null, error: result.data.error || (result.response ? "That didn't work. Try again." : "Can't reach the account service. Check your connection.") };
+    }
+    if (action.kind !== "list") return { payload: null, order: sanitizeOrder(result.data.order), error: null };
+    const payload = sanitizeOrdersPayload(result.data);
+    // An admin approved a payment since we last looked: turn the new plan on now.
+    const newest = Math.max(0, ...payload.orders.filter((o) => o.status === "approved").map((o) => o.decided_at || 0));
+    if (newest > (lastApprovalRef.current ?? 0)) {
+      const first = lastApprovalRef.current === null;
+      lastApprovalRef.current = newest;
+      if (!first || Math.floor(Date.now() / 1000) - newest < 3600) { await loadEntitlements(token); await refreshContent(token); }
+    } else if (lastApprovalRef.current === null) lastApprovalRef.current = 0;
+    return { payload, order: null, error: null };
+  }, [clearLocalSession, loadEntitlements, refreshContent]);
+
   const refreshEntitlements = useCallback(async () => {
     const token = tokenRef.current;
     if (token) await loadEntitlements(token);
@@ -389,8 +431,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     refreshEntitlements,
     startTrial,
     redeemCode,
+    payments,
     signUp,
-  }), [cancelAccount, entitlements, notice, redeemCode, referralRequest, refreshEntitlements, register, restore, signIn, signOut, signUp, startTrial, status, user]);
+  }), [cancelAccount, entitlements, notice, payments, redeemCode, referralRequest, refreshEntitlements, register, restore, signIn, signOut, signUp, startTrial, status, user]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

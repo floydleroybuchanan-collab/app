@@ -54,7 +54,7 @@ function parsePlan(row) {
     profiles: Number(row.profiles), features, public: Number(row.public) === 1, active: Number(row.active) === 1,
   };
 }
-async function getPlan(env, id) { return parsePlan(await first(env, "SELECT * FROM sub_plans WHERE id=?1", [id])); }
+export async function getPlan(env, id) { return parsePlan(await first(env, "SELECT * FROM sub_plans WHERE id=?1", [id])); }
 export async function publicPlans(env) {
   return (await rows(env, "SELECT * FROM sub_plans WHERE public=1 AND active=1 ORDER BY tier")).map(parsePlan);
 }
@@ -126,7 +126,7 @@ export async function applyTime(env, userId, planId, months, actor, reason) {
   const user = await first(env, "SELECT * FROM users WHERE id=?1", [userId]);
   if (!user) fail("Account not found.", 404);
   const account = await ensureAccount(env, user, at);
-  const base = account.status === "active" && account.paid_until && Number(account.paid_until) > at ? Number(account.paid_until) : at;
+  const base = ["active", "legacy"].includes(account.status) && account.paid_until && Number(account.paid_until) > at ? Number(account.paid_until) : at;
   const until = addMonths(base, span);
   await run(env, `UPDATE sub_accounts SET plan_id=?2,status='active',started_at=COALESCE(started_at,?3),paid_until=?4,updated_at=?3 WHERE user_id=?1`,
     [userId, plan.id, at, until]);
@@ -164,12 +164,18 @@ export async function entitlements(env, user) {
       plan: trialPlan ? trialPlan.name : null,
     },
     plans: await publicPlans(env),
-    payment_methods: paymentMethods(env),
+    payment_methods: await paymentMethodNames(env),
     checked_at: at,
   };
 }
 
-/** Payment methods shown on the Upgrade page. Empty until a provider is set up. */
+/** Names of the ways to pay set up in the admin panel (or the PAYMENT_METHODS setting). */
+export async function paymentMethodNames(env) {
+  const set = await rows(env, "SELECT name FROM sub_payment_methods WHERE active=1 ORDER BY sort,name LIMIT 12").catch(() => []);
+  return set.length ? set.map((m) => m.name) : paymentMethods(env);
+}
+
+/** Payment methods from the PAYMENT_METHODS setting (before any are set up in the panel). */
 export function paymentMethods(env) {
   return String(env.PAYMENT_METHODS || "").split(",").map((m) => m.trim()).filter(Boolean).slice(0, 12);
 }
@@ -417,7 +423,7 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
     return json({ success: true, settings: {
       subscriptions: subscriptionsEnabled(env), open_signup: String(env.OPEN_SIGNUP || "").trim().toLowerCase() === "on",
       line_key: hasLineKey(env), trial_days: trialDays(env), trial_plan: trialPlanId(env),
-      shared_sources: String(env.SHARED_SOURCES || "").trim().toLowerCase() !== "off", payment_methods: paymentMethods(env),
+      shared_sources: String(env.SHARED_SOURCES || "").trim().toLowerCase() !== "off", payment_methods: await paymentMethodNames(env),
     }, accounts: { ...counts, not_checked_in: Number(notSetUp?.count || 0) },
       lines: lineCounts.map((r) => ({ role: r.role, status: r.status, count: Number(r.count), connections: Number(r.connections || 0) })),
       open_tasks: Number((await first(env, "SELECT COUNT(*) AS count FROM sub_line_tasks WHERE status='open'"))?.count || 0),

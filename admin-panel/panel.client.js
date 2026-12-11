@@ -3,6 +3,7 @@ const API = document.querySelector('meta[name="api"]').content;
 const $ = id => document.getElementById(id);
 const FLAGS = {
   can_manage_bot:'Manage Mr. Charm content, settings and all Telegram member links (global access)',
+  can_approve_payments:"Check payment proofs and approve or reject customer payments (also in Mr. Charm)",
   can_create_invites:"Create invitation codes",can_manage_all:"Access every administrator's viewer accounts (otherwise own accounts only)",
   can_change_time:"Change account timers",can_change_sessions:"Change simultaneous session allowance",
   can_suspend:"Disable / re-enable viewer accounts",can_delete_users:"Permanently delete / expire viewer accounts",
@@ -63,7 +64,9 @@ async function openApp() {
   $("plansTab").hidden=!admin.is_owner;
   document.querySelectorAll("[data-permission]").forEach(n=>n.hidden=!permitted(n.dataset.permission));
   creators=(await api("/admin/creators")).creators;
-  $("login").hidden=true;$("app").hidden=false;await navigate("dashboard");
+  $("login").hidden=true;$("app").hidden=false;
+  // Links in payment alerts open straight on Payment proofs.
+  await navigate(location.hash==="#payments"&&permitted("can_approve_payments")?"payments":"dashboard");
 }
 async function navigate(next) {
   view=next;listState={page:1,page_size:25,search:"",status:"all",creator:"",sort:"newest"};
@@ -75,6 +78,7 @@ async function loadView() {
   const ticket=++generation;
   if(view==='app-settings'){await loadAppSettings();return;}
   if(view==='plans'){await loadPlans();return;}
+  if(view==='payments'){await loadPayments();return;}
   if(view==="bot"){await loadBot();return;}
   if(view==="create"){createInvitation();return;}
   if(view==="dashboard"){

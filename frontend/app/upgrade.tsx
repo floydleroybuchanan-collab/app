@@ -124,7 +124,8 @@ export default function UpgradeScreen() {
               <Text style={styles.section}>Plans</Text>
               <View style={styles.plans}>
                 {free ? <PlanCard plan={free} current={ent.plan?.id === free.id} /> : null}
-                {plans.map((plan) => <PlanCard key={plan.id} plan={plan} current={ent.plan?.id === plan.id} best={plan.tier === Math.max(...plans.map((p) => p.tier))} />)}
+                {plans.map((plan) => <PlanCard key={plan.id} plan={plan} current={ent.plan?.id === plan.id} best={plan.tier === Math.max(...plans.map((p) => p.tier))}
+                  onPay={ent.payment_methods?.length ? () => router.push({ pathname: "/pay", params: { plan: plan.id } }) : undefined} />)}
               </View>
 
               <Text style={styles.section}>Pay for a plan</Text>
@@ -132,7 +133,8 @@ export default function UpgradeScreen() {
                 {ent.payment_methods?.length ? (
                   <>
                     <Text style={styles.help}>Ways to pay: {ent.payment_methods.join(", ")}.</Text>
-                    <Text style={styles.note}>Paying on your phone by scanning a code here is coming in the next update.</Text>
+                    <Text style={styles.note}>You get an invoice with your own reference. Pay, send the transaction ID or a screenshot, and an admin turns your plan on once the payment arrives.</Text>
+                    <Button primary icon="receipt-outline" label="Pay for a plan" onPress={() => router.push("/pay")} testID="upgrade-pay" />
                   </>
                 ) : (
                   <Text style={styles.help}>Online payment is coming soon. For now, get a gift code from us and enter it below.</Text>
@@ -163,7 +165,7 @@ export default function UpgradeScreen() {
   );
 }
 
-function PlanCard({ plan, current, best }: { plan: PlanSummary; current: boolean; best?: boolean }) {
+function PlanCard({ plan, current, best, onPay }: { plan: PlanSummary; current: boolean; best?: boolean; onPay?: () => void }) {
   const perMonth = plan.months > 0 ? formatPrice({ price_cents: Math.round(plan.price_cents / plan.months), currency: plan.currency }) : null;
   return (
     <View style={[styles.planCard, current && styles.planCurrent]} testID={`upgrade-plan-${plan.id}`}>
@@ -177,6 +179,7 @@ function PlanCard({ plan, current, best }: { plan: PlanSummary; current: boolean
         {plan.features.map((f) => <Line key={f} text={FEATURE_TEXT[f]} />)}
         {!plan.features.length ? <Line text="Your own playlists, TV Guide and player" /> : null}
       </View>
+      {onPay ? <Button icon="card-outline" label={current ? "Add time" : "Choose"} onPress={onPay} testID={`upgrade-pay-${plan.id}`} /> : null}
     </View>
   );
 }

@@ -1,0 +1,62 @@
+-- Pay with a reference: the customer picks a plan and a payment method, gets an
+-- invoice with a reference unique to them (CM-<account code>-<invoice code>),
+-- pays outside the app and sends proof (transaction ID and/or screenshot).
+-- An owner or an admin with can_approve_payments checks that the money really
+-- arrived, then approves (time is added) or rejects. Nothing here runs unless
+-- SUBSCRIPTIONS=on.
+
+-- Ways to pay, set up by the owner in the admin panel. "details" is what the
+-- customer sees on the invoice (wallet, Revtag, email, card name ...).
+CREATE TABLE IF NOT EXISTS sub_payment_methods (
+ id TEXT PRIMARY KEY,
+ name TEXT NOT NULL,
+ kind TEXT NOT NULL DEFAULT 'manual' CHECK(kind IN('manual','crypto','card','bank','wallet')),
+ details TEXT NOT NULL DEFAULT '',
+ instructions TEXT NOT NULL DEFAULT '',
+ active INTEGER NOT NULL DEFAULT 1 CHECK(active IN(0,1)),
+ sort INTEGER NOT NULL DEFAULT 0,
+ updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS sub_orders (
+ id TEXT PRIMARY KEY,
+ reference TEXT NOT NULL UNIQUE,
+ user_id TEXT NOT NULL,
+ plan_id TEXT NOT NULL,
+ plan_name TEXT NOT NULL,
+ months INTEGER NOT NULL,
+ amount_cents INTEGER NOT NULL,
+ currency TEXT NOT NULL DEFAULT 'USD',
+ method_id TEXT NOT NULL,
+ method_name TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'open' CHECK(status IN('open','submitted','approved','rejected','expired','canceled')),
+ txn_id TEXT,
+ txn_key TEXT,
+ customer_note TEXT NOT NULL DEFAULT '',
+ created_at INTEGER NOT NULL,
+ expires_at INTEGER NOT NULL,
+ submitted_at INTEGER,
+ decided_at INTEGER,
+ decided_by TEXT,
+ decision_note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_sub_orders_user ON sub_orders(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_sub_orders_status ON sub_orders(status, submitted_at);
+CREATE INDEX IF NOT EXISTS idx_sub_orders_txn ON sub_orders(txn_key);
+
+-- Screenshots sent to Mr. Charm. Only Telegram's file id is kept; the image
+-- stays on Telegram and the admin panel fetches it through the account service.
+CREATE TABLE IF NOT EXISTS sub_order_proofs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ order_id TEXT NOT NULL,
+ source TEXT NOT NULL DEFAULT 'telegram',
+ telegram_id TEXT,
+ file_id TEXT,
+ caption TEXT NOT NULL DEFAULT '',
+ created_at INTEGER NOT NULL,
+ deleted_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_sub_order_proofs_order ON sub_order_proofs(order_id);
+
+-- Admins who may approve or reject payments.
+ALTER TABLE admin_profiles ADD COLUMN can_approve_payments INTEGER NOT NULL DEFAULT 0 CHECK (can_approve_payments IN (0,1));
