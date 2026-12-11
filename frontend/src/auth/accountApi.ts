@@ -81,6 +81,7 @@ export type AccountApiResult = {
 
 /** This app's Android version code, sent with every request so the service can require an update. */
 let appVersionCode = 0;
+export function accountAppVersion(): number { return appVersionCode; }
 export function setAccountAppVersion(code: number): void {
   appVersionCode = Number.isInteger(code) && code > 0 ? code : 0;
 }

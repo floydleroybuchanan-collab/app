@@ -119,7 +119,8 @@ export function effectiveEntitlements(value: Entitlements | null, nowSeconds = M
 
 /** A plan or trial ending within 7 days: what the renewal banner shows. */
 export function renewalDue(value: Entitlements | null, nowSeconds = Math.floor(Date.now() / 1000)): { daysLeft: number; trial: boolean; until: number } | null {
-  if (!value?.enabled || !value.paid_until || !["trial", "active", "legacy"].includes(String(value.status))) return null;
+  // Admin and unlimited ("legacy") accounts have nothing to renew.
+  if (!value?.enabled || !value.paid_until || !["trial", "active"].includes(String(value.status))) return null;
   const left = value.paid_until - nowSeconds;
   if (left <= 0 || left > 7 * 86400) return null;
   return { daysLeft: Math.max(1, Math.ceil(left / 86400)), trial: value.status === "trial", until: value.paid_until };
@@ -129,7 +130,7 @@ export function renewalDue(value: Entitlements | null, nowSeconds = Math.floor(D
 export function planBadge(value: Entitlements | null, nowSeconds = Math.floor(Date.now() / 1000)): string | null {
   const e = effectiveEntitlements(value, nowSeconds);
   if (!e.enabled) return null;
-  if (e.status === "legacy" && !e.paid_until) return "Unlimited";
+  if (e.status === "legacy") return e.paid_until ? "Full access" : "Unlimited";
   if (e.status === "free") return "Free plan · Upgrade";
   const name = e.status === "trial" ? "Free trial" : e.plan?.name || "Plan";
   if (!e.paid_until) return name;

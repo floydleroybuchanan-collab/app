@@ -16,7 +16,7 @@
 
 import { applyTime, entitlements, getPlan, publicPlans, recordPayment, removeTime, subscriptionsEnabled } from "./subscriptions.js";
 import { telegram } from "./bot-telegram.js";
-import { settings } from "./bot-store.js";
+import { botEnabled, settings } from "./bot-store.js";
 import { contactLinks } from "./app-controls.js";
 import { checkDiscount, checkDiscountAtApproval, discounted, useDiscount } from "./discounts.js";
 import { FORMATS, invoiceModel, renderInvoice } from "./invoice-docs.js";
@@ -136,6 +136,7 @@ export async function createOrder(env, user, body) {
   if (plan.price_cents < 1) fail("This plan has no price yet. Contact support.", 400, "bad_plan");
   const method = await first(env, "SELECT * FROM sub_payment_methods WHERE id=?1 AND active=1", [String(body?.method_id || "")]);
   if (!method) fail("Choose a way to pay.", 400, "bad_method");
+  if (user.role === "admin") fail("Admin accounts already have full access.", 409, "admin_account");
   const ent = await entitlements(env, user);
   if (ent.status === "legacy" && ent.paid_until === null) fail("Your account already has unlimited access.", 409, "unlimited");
   // A discount code (optional): checked now, counted when the invoice is approved.
@@ -383,7 +384,7 @@ export async function alertStaff(env, order, kind, fileId) {
     const text = `${headline}\n\n${orderSummary(order, user?.username, true)}${tail(true)}`;
     const staffText = `${headline}\n\n${orderSummary(order, user?.username, false)}${tail(false)}`;
     const markup = kind === "decided" ? undefined : { inline_keyboard: [[{ text: "Approve", callback_data: "pay:ok:" + order.reference }, { text: "Reject", callback_data: "pay:no:" + order.reference }]] };
-    if (env.TELEGRAM_BOT_TOKEN) {
+    if (await botEnabled(env)) {
       const ids = await approverIds(env);
       // Every Telegram identity of the owner and approving admins (member link or panel contact).
       // Mr. Charm can only message people who opened a chat with it; others fail quietly.
@@ -436,7 +437,7 @@ async function emailOwner(env, subject, text) {
 export const apiBase = (env) => String(env.ACCOUNT_API_URL || "https://charmiptv-account-api.agentleakage.workers.dev").replace(/\/$/, "");
 
 async function tellCustomer(env, order, text, buttons) {
-  if (!env.TELEGRAM_BOT_TOKEN) return;
+  if (!await botEnabled(env)) return;
   const chats = new Set((await rows(env, "SELECT telegram_id FROM bot_members WHERE account_id=?1 AND blocked=0 AND dm_started=1", [order.user_id])).map((r) => r.telegram_id));
   for (const p of await rows(env, "SELECT DISTINCT telegram_id FROM sub_order_proofs WHERE order_id=?1 AND telegram_id IS NOT NULL", [order.id])) chats.add(p.telegram_id);
   for (const chat of chats) {

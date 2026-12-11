@@ -155,7 +155,9 @@ export default {
     } catch (error) {
       const status = Number(error?.status || 500);
       // A deliberate answer (it carries a reason code, e.g. "free_unavailable") is not a fault.
-      const deliberate = !!error?.code;
+      // Only our own reason codes ("free_unavailable", "update_required" ...) count; system errors
+      // (database, network: codes like ERR_...) stay hidden from users and are recorded.
+      const deliberate = typeof error?.code === "string" && /^[a-z][a-z_]{2,40}$/.test(error.code) && Number.isInteger(error?.status);
       if (status >= 500 && !deliberate) {
         console.error(JSON.stringify({event:'account_service_error',status}));
         if(ctx) ctx.waitUntil(recordServiceError(env)); else await recordServiceError(env);

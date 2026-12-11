@@ -5,6 +5,8 @@ export const q=(env,sql,...v)=>v.length?env.DB.prepare(sql).bind(...v):env.DB.pr
 export const rows=async(env,sql,...v)=>(await q(env,sql,...v).all()).results||[];
 export function fail(message,status=400){const e=new Error(message);e.status=status;throw e;}
 export async function settings(env){const r=await q(env,'SELECT * FROM bot_settings WHERE id=1').first();const s=JSON.parse(r.json);return {...s,app_version:brandText(s.app_version),download_codes:s.download_codes?.map(c=>({...c,label:brandText(c.label)})),revision:r.revision};}
+/** Mr. Charm is switched on in the panel (reminders, alerts and messages respect this). */
+export async function botEnabled(env){try{const r=await q(env,'SELECT json FROM bot_settings WHERE id=1').first();return !!env.TELEGRAM_BOT_TOKEN&&JSON.parse(r?.json||'{}').enabled===true;}catch{return false;}}
 export async function content(env,key){return brandedContent(await q(env,'SELECT * FROM bot_content WHERE key=?1',key).first()||{key,...DEFAULT_CONTENT[key],revision:0});}
 export async function event(env,id,action,detail='',admin=null){await q(env,'INSERT INTO bot_events(telegram_id,action,detail,admin_id,created_at) VALUES(?1,?2,?3,?4,?5)',id,action,detail,admin,now()).run();}
 export async function member(env,user,status=null,date=now()){

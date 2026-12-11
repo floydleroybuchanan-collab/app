@@ -9,6 +9,7 @@ import { TvSettingsTextInput as TextInput } from "@/src/components/TvSettingsTex
 import { useTvBackHandler } from "@/src/hooks/use-tv-back-to-guide";
 import { useTvRouteEntryFocus } from "@/src/hooks/use-tv-route-entry-focus";
 import { useAuth } from "@/src/auth/AuthContext";
+import { useSettingsOpen } from "@/src/core/profiles";
 import { ACCOUNT_API_BASE_URL } from "@/src/auth/accountApi";
 import { useAppPolicy } from "@/src/core/useAppPolicy";
 import { DEFAULT_WHATSAPP_URL } from "@/src/core/appPolicy";
@@ -31,6 +32,8 @@ export default function PayScreen() {
   const { iconRailEntryTag } = useIconRailFocusBoundary();
   const { entitlements: raw, payments } = useAuth();
   const ent = effectiveEntitlements(raw);
+  // Kids' profiles (Settings locked by the parent PIN) can't pay.
+  const mayManage = useSettingsOpen();
   const entryFocus = useTvRouteEntryFocus(true, "pay");
   const [data, setData] = useState<OrdersPayload | null>(null);
   const [step, setStep] = useState<Step>("plan");
@@ -165,7 +168,9 @@ export default function PayScreen() {
         </View>
         {message ? <Text accessibilityLiveRegion="polite" style={styles.message}>{message}</Text> : null}
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-          {!ent.enabled ? (
+          {!mayManage ? (
+            <View style={styles.card} testID="pay-locked"><Text style={styles.cardTitle}>Ask the account owner</Text><Text style={styles.help}>{"Plans and payments are managed from the main profile. Ask a parent to unlock Settings with the PIN."}</Text></View>
+          ) : !ent.enabled ? (
             <View style={styles.card}><Text style={styles.cardTitle}>Everything is included</Text><Text style={styles.help}>Your account has full access. There is nothing to pay for.</Text></View>
           ) : !data ? (
             <View style={styles.card}><Text style={styles.help}>{message ? "Try again in a moment." : "Loading your plans…"}</Text></View>

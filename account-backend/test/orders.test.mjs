@@ -6,6 +6,7 @@ import { accountCode, addProof, findReference, sweepOrders } from "../orders.js"
 
 function setup(extra = {}) {
   const f = fixture(), sent = [], mails = [];
+  f.db.prepare("UPDATE bot_settings SET json=json_set(json,'$.enabled',json('true'),'$.bot_username','MrCharmBot') WHERE id=1").run(); // Mr. Charm switched on
   Object.assign(f.env, { SUBSCRIPTIONS: "on", OPEN_SIGNUP: "on", LINE_SECRET_KEY: randomBytes(32).toString("base64"), TELEGRAM_BOT_TOKEN: "fake",
     PROOF_EMAIL_TO: "owner@example.test", PROOF_EMAIL_FROM: "alerts@example.test", PROOF_MAIL_SEND: async (m) => { mails.push(m); }, ...extra });
   f.env.TELEGRAM_FETCH = async (url, opt) => {

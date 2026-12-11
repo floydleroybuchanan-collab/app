@@ -188,6 +188,8 @@ export async function applyTime(env, userId, planId, months, actor, reason) {
   if (!Number.isInteger(span) || span < 1 || span > 60) fail("Months must be between 1 and 60.", 400);
   const user = await first(env, "SELECT * FROM users WHERE id=?1", [userId]);
   if (!user) fail("Account not found.", 404);
+  // Admins keep full access; plan time would turn them into customers whose plan ends.
+  if (user.role === "admin") fail("Admin accounts already have full access.", 409, "admin_account");
   const account = await ensureAccount(env, user, at);
   // Paying during a trial or a plan adds the time after it ends, so nothing already given is lost.
   const base = ["active", "legacy", "trial"].includes(account.status) && account.paid_until && Number(account.paid_until) > at ? Number(account.paid_until) : at;

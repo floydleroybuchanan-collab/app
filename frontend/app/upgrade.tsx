@@ -9,6 +9,7 @@ import { useTvBackHandler } from "@/src/hooks/use-tv-back-to-guide";
 import { useTvRouteEntryFocus } from "@/src/hooks/use-tv-route-entry-focus";
 import { goToTab } from "@/src/utils/goToTab";
 import { useAuth } from "@/src/auth/AuthContext";
+import { useSettingsOpen } from "@/src/core/profiles";
 import { effectiveEntitlements, formatPrice, type PlanFeature, type PlanSummary } from "@/src/core/entitlements";
 import { fonts, glass, glassFocus, tvColors, ph } from "@/src/theme";
 
@@ -41,6 +42,8 @@ export default function UpgradeScreen() {
   const { iconRailEntryTag } = useIconRailFocusBoundary();
   const { entitlements: raw, startTrial, redeemCode, refreshEntitlements } = useAuth();
   const ent = effectiveEntitlements(raw);
+  // Kids' profiles (Settings locked by the parent PIN) can't buy or start trials.
+  const mayManage = useSettingsOpen();
   const entryFocus = useTvRouteEntryFocus(true, "upgrade");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -91,7 +94,9 @@ export default function UpgradeScreen() {
         </View>
         {message ? <Text accessibilityLiveRegion="polite" style={styles.message}>{message}</Text> : null}
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-          {!ent.enabled ? (
+          {!mayManage ? (
+            <View style={styles.card} testID="upgrade-locked"><Text style={styles.cardTitle}>Ask the account owner</Text><Text style={styles.help}>{"Plans and payments are managed from the main profile. Ask a parent to unlock Settings with the PIN."}</Text></View>
+          ) : !ent.enabled ? (
             <View style={styles.card}>
               <Text style={styles.cardTitle}>Everything is included</Text>
               <Text style={styles.help}>Your account has full access. There is nothing to upgrade.</Text>

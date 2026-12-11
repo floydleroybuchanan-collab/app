@@ -1,4 +1,4 @@
-import {ACCOUNT_API_BASE_URL} from './accountApi';
+import {ACCOUNT_API_BASE_URL,accountAppVersion} from './accountApi';
 import {storage} from '@/src/utils/storage';
 
 export type AccountChallenge={token:string;code:string;expires_at:number;bot_username:string;telegram_url:string};
@@ -8,7 +8,7 @@ export async function securityRequest<T>(path:string,body?:Record<string,unknown
  try{
   const token=authenticated?await storage.secureGet<string|null>('charm_account_session_token_v1',null):null;
   if(authenticated&&!token)throw new Error('Sign in again to continue.');
-  const response=await fetch(ACCOUNT_API_BASE_URL+path,{method:body?'POST':'GET',headers:{Accept:'application/json','Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:controller.signal});
+  const response=await fetch(ACCOUNT_API_BASE_URL+path,{method:body?'POST':'GET',headers:{Accept:'application/json','Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{}),...(accountAppVersion()?{'X-Charm-App-Version':String(accountAppVersion())}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:controller.signal});
   const result=await response.json();
   if(!response.ok||!result.success)throw new Error(result.error||'The account service could not complete this request.');
   return result as T;

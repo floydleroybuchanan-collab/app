@@ -2,7 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { Modal, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { usePathname, useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
+import Constants from "expo-constants";
 import { useAuth } from "@/src/auth/AuthContext";
+import { useAppPolicy } from "@/src/core/useAppPolicy";
+import { useSettingsOpen } from "@/src/core/profiles";
 import { effectiveEntitlements, renewalDue, renewalStage } from "@/src/core/entitlements";
 import { storage } from "@/src/utils/storage";
 import { fonts, glass, glassFocus } from "@/src/theme";
@@ -23,9 +26,13 @@ export function AccountNotices() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const [notice, setNotice] = useState<Notice | null>(null);
+  // Never two popups at once: a required update wins. Kids' profiles (no Settings) get no plan or payment popups.
+  const { update } = useAppPolicy();
+  const updateRequired = update.required && update.version_code > Number(Constants.expoConfig?.android?.versionCode || 0);
+  const mayManage = useSettingsOpen();
 
   useEffect(() => {
-    if (status !== "signed_in" || !["/", "/index", "/home", "/settings"].includes(path)) return;
+    if (status !== "signed_in" || updateRequired || !mayManage || !["/", "/index", "/home", "/settings"].includes(path)) { if (updateRequired) setNotice(null); return; }
     const ent = effectiveEntitlements(raw);
     if (!ent.enabled) return;
     let alive = true;
@@ -70,7 +77,7 @@ export function AccountNotices() {
       if (alive) setNotice(next);
     })();
     return () => { alive = false; };
-  }, [path, raw, status]);
+  }, [mayManage, path, raw, status, updateRequired]);
 
   const close = useCallback(() => setNotice(null), []);
   const act = useCallback(() => {

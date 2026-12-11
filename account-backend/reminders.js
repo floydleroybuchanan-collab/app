@@ -13,6 +13,7 @@
 import { telegram } from "./bot-telegram.js";
 import { contactLinks } from "./app-controls.js";
 import { subscriptionsEnabled } from "./subscriptions.js";
+import { botEnabled } from "./bot-store.js";
 
 const DAY = 86400;
 const now = () => Math.floor(Date.now() / 1000);
@@ -69,7 +70,7 @@ async function support(env) {
 
 /** Sends to every private chat linked to the account. Returns how many got it. */
 async function deliver(env, userId, text, trial = false, offer = null) {
-  if (!env.TELEGRAM_BOT_TOKEN) return 0;
+  if (!await botEnabled(env)) return 0;
   let sent = 0;
   // Renew right from the reminder (Mr. Charm makes the invoice), with the owner's discount if there is one.
   const reply_markup = { inline_keyboard: [
@@ -83,12 +84,12 @@ async function deliver(env, userId, text, trial = false, offer = null) {
 
 const candidates = (env, at, limit) => rows(env, `SELECT s.user_id,s.status,s.paid_until,u.username,p.name AS plan_name FROM sub_accounts s
   JOIN users u ON u.id=s.user_id LEFT JOIN sub_plans p ON p.id=s.plan_id
-  WHERE s.status IN('trial','active','legacy') AND s.paid_until IS NOT NULL AND s.paid_until>?1 AND s.paid_until<=?2 AND u.status='active'
+  WHERE s.status IN('trial','active') AND s.paid_until IS NOT NULL AND s.paid_until>?1 AND s.paid_until<=?2 AND u.status='active' AND u.role='user'
   ORDER BY s.paid_until LIMIT ?3`, [at, at + 7 * DAY, limit]);
 
 /** The scheduled job: due 7-day and 2-day reminders, a few at a time. */
 export async function sendRenewalReminders(env, limit = 25) {
-  if (!subscriptionsEnabled(env) || !env.TELEGRAM_BOT_TOKEN) return 0;
+  if (!subscriptionsEnabled(env) || !await botEnabled(env)) return 0;
   const at = now();
   let count = 0;
   const links = await support(env);

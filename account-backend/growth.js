@@ -9,6 +9,7 @@
 import { telegram } from "./bot-telegram.js";
 import { money } from "./orders.js";
 import { subscriptionsEnabled } from "./subscriptions.js";
+import { botEnabled } from "./bot-store.js";
 
 const DAY = 86400, HOUR = 3600;
 const now = () => Math.floor(Date.now() / 1000);
@@ -27,7 +28,7 @@ async function linkedChats(env, userId) {
 
 /** One reminder per unpaid invoice, in its last 6 hours (and at least an hour after it was made). */
 export async function sendInvoiceNudges(env, limit = 25) {
-  if (!subscriptionsEnabled(env) || !env.TELEGRAM_BOT_TOKEN) return 0;
+  if (!subscriptionsEnabled(env) || !await botEnabled(env)) return 0;
   const at = now();
   const due = await rows(env, `SELECT * FROM sub_orders WHERE status='open' AND nudged_at IS NULL AND expires_at>?1 AND expires_at<=?2 AND created_at<=?3 LIMIT ?4`,
     [at, at + 6 * HOUR, at - HOUR, limit]);
@@ -77,7 +78,7 @@ async function ownerChats(env) {
 
 /** Once a day at DAILY_SUMMARY_HOUR_UTC (default 13:00 UTC, about 8-9am in US Eastern time). */
 export async function sendDailySummary(env, force = false) {
-  if (!subscriptionsEnabled(env) || !env.TELEGRAM_BOT_TOKEN) return false;
+  if (!subscriptionsEnabled(env) || !await botEnabled(env)) return false;
   const hour = Math.min(23, Math.max(0, Math.floor(Number(env.DAILY_SUMMARY_HOUR_UTC ?? 13))));
   const at = now();
   if (!force && new Date(at * 1000).getUTCHours() !== hour) return false;
@@ -170,7 +171,7 @@ export async function broadcastsAdmin(env, path, method, body, actorId) {
 
 /** The scheduled job: a few messages per run, so Telegram's limits are never hit. */
 export async function processBroadcasts(env, limit = 40) {
-  if (!subscriptionsEnabled(env) || !env.TELEGRAM_BOT_TOKEN) return 0;
+  if (!subscriptionsEnabled(env) || !await botEnabled(env)) return 0;
   const queue = await rows(env, `SELECT q.broadcast_id,q.telegram_id,b.text,b.button FROM sub_broadcast_queue q JOIN sub_broadcasts b ON b.id=q.broadcast_id
     WHERE q.status='queued' AND b.status='sending' ORDER BY b.created_at LIMIT ?1`, [limit]);
   for (const item of queue) {
