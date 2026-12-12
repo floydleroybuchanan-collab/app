@@ -13,7 +13,7 @@ SUBSCRIPTIONS = "on"
 [[d1_databases]]
 binding = "DB"
 database_name = "charmiptv-accounts-staging"
-database_id = "REPLACE_WITH_STAGING_DATABASE_ID"
+database_id = "134d68bb-496e-49a4-a110-d1b9e2a3dc97"
 
 [triggers]
 crons = ["* * * * *"]

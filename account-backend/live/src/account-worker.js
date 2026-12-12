@@ -2700,6 +2700,15 @@ Status: ${user.status === "active" && user.expires_at && user.expires_at <= now2
 Expires: ${date(user.expires_at)}
 Login limit: ${user.max_sessions}
 Telegram: ${user.telegram_id ? `${user.telegram_username ? "@" + user.telegram_username + " \xB7 " : ""}${user.telegram_id}` : "Not linked"}`, "summary");
+// Paid plans on: a customer's plan and its end date replace the account's own (empty) end date.
+async function planSummary(env, user) {
+  const text = summary(user);
+  if (!subscriptionsEnabled(env) || user.role === "admin")
+    return text;
+  const plan = await q2(env, "SELECT s.status,s.paid_until,p.name FROM sub_accounts s LEFT JOIN sub_plans p ON p.id=s.plan_id WHERE s.user_id=?1", user.id).first().catch(() => null);
+  const line = !plan || plan.status === "free" ? "Plan: Free (Breadcrumbs)" : plan.status === "trial" ? "Plan: Free trial (" + (plan.name || "") + ")" : plan.status === "legacy" ? "Plan: Unlimited (full access)" : "Plan: " + (plan.name || "Member");
+  return text.replace(/^Expires: .*$/m, line + "\nPlan ends: " + (plan?.paid_until ? date(plan.paid_until) : "no end date"));
+}
 async function linkedUser(env, id, admin = false) {
   const m = await q2(env, "SELECT * FROM bot_members WHERE telegram_id=?1", id).first();
   if (m?.blocked)
@@ -2781,7 +2790,7 @@ Verified Telegram ID: ${id}
 Last self-service reset: ${reset ? date(reset.completed_at) : "None recorded"}
 Reset requests: up to three per hour. One successful self-service reset per 24 hours. Your password is entered only in the app.`, buttons([["User Commands", "user_commands"]]));
   }
-  return send(env, id, summary(user), buttons([["Sessions", "my_sessions"], ["Security", "my_security"], ["User Commands", "user_commands"]]));
+  return send(env, id, await planSummary(env, user), buttons([["Sessions", "my_sessions"], ["Security", "my_security"], ["User Commands", "user_commands"]]));
 }
 __name(selfAction, "selfAction");
 __name2(selfAction, "selfAction");
@@ -2937,7 +2946,7 @@ Login limit: ${invite.max_sessions}`);
   } else {
     const user = await resolveUser(call, name), base = "/admin/users/" + user.id;
     if (["userinfo", "user_status"].includes(key)) {
-      await send(env, id, summary(user));
+      await send(env, id, await planSummary(env, user));
       return true;
     }
     if (key === "user_sessions") {
