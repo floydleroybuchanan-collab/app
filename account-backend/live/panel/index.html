@@ -14,6 +14,8 @@
   <script src="/bot.js" defer></script>
   <script src="/app-settings.js" defer></script>
   <script src="/announcements.js" defer></script>
+  <script src="/plans.js" defer></script>
+  <script src="/payments.js" defer></script>
 </head>
 <body>
   <section id="login" class="login">
@@ -38,6 +40,8 @@
         <button data-view="admins" id="adminsTab">Admins · owner only</button>
         <button data-view="ai-approvals" id="aiApprovalsTab">AI approvals · owner only</button>
         <button data-view="app-settings" id="appSettingsTab" hidden>App controls · owner only</button>
+        <button data-view="plans" id="plansTab" hidden>Plans &amp; Lines · owner only</button>
+        <button data-view="payments" data-permission="can_approve_payments" hidden>Payment proofs</button>
         <button data-view="announcements" data-permission="can_manage_announcements">App Update Popups</button>
         <button data-view="activity" data-permission="can_view_audit">Activity</button>
       </nav>

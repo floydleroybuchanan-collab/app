@@ -3,6 +3,7 @@ const API = document.querySelector('meta[name="api"]').content;
 const $ = id => document.getElementById(id);
 const FLAGS = {
   can_manage_announcements:'Create, schedule and cancel app announcements',
+  can_approve_payments:"Check payment proofs and approve or reject customer payments (also in Mr. Charm)",
   can_manage_bot:'Manage Mr. Charm content, settings and all Telegram member links (global access)',
   can_create_invites:"Create invitation codes",can_manage_all:"Access every administrator's viewer accounts (otherwise own accounts only)",
   can_change_time:"Change account timers",can_change_sessions:"Change simultaneous session allowance",
@@ -19,7 +20,9 @@ const LIMITS = {
   max_invite_valid_days:["Maximum unused-code validity (days)",1,365,7],
 };
 let token = sessionStorage.getItem("charm_admin_token") || localStorage.getItem("charm_admin_token") || "";
-let admin=null,creators=[],view="dashboard",generation=0,listState={};
+let admin=null,creators=[],view="dashboard",generation=0,listState={},paidPlans=false;
+// With paid plans on, the plan decides what an account gets and for how long.
+const PLANS_NOTE="Paid plans are on: what an account can watch, and until when, comes from its plan (Plans & Lines, owner). Account end dates and invitation day counts are no longer used; new accounts start on the free plan.";
 const permitted = key => !!admin?.is_owner || admin?.permissions?.[key]===1;
 function el(tag,text,className) { const n=document.createElement(tag); if(text!==undefined){if(window.CharmRich.isRich(text)){try{n.append(richPreview(text));}catch{n.textContent=String(text).split('[[CHARM_RICH_V1]]').join('').replace(/<[^>]*>/g,' ');}}else n.textContent=text;} if(className)n.className=className; return n; }
 function button(text,action,className) { const b=el("button",text,className); b.type="button"; b.addEventListener("click",()=>run(action,b)); return b; }
@@ -73,16 +76,19 @@ async function loadAiApprovals(){
 }
 
 async function openApp() {
-  const data=await api("/admin/me");admin=data.admin;
+  const data=await api("/admin/me");admin=data.admin;paidPlans=data.paid_plans===true;
   // Retain existing logins on upgrade, then keep this panel session in this tab.
   sessionStorage.setItem("charm_admin_token",token);localStorage.removeItem("charm_admin_token");
   $("identity").textContent=admin.username+(admin.is_owner?" · Owner":" · Administrator");
   $("adminsTab").hidden=!admin.is_owner;
   $("aiApprovalsTab").hidden=!admin.is_owner;
   $("appSettingsTab").hidden=!admin.is_owner;
+  $("plansTab").hidden=!admin.is_owner;
   document.querySelectorAll("[data-permission]").forEach(n=>n.hidden=!permitted(n.dataset.permission));
   creators=(await api("/admin/creators")).creators;
-  $("login").hidden=true;$("app").hidden=false;await navigate("dashboard");
+  $("login").hidden=true;$("app").hidden=false;
+  // Links in payment alerts open straight on Payment proofs.
+  await navigate(location.hash==="#payments"&&permitted("can_approve_payments")?"payments":"dashboard");
 }
 async function navigate(next) {
   view=next;listState={page:1,page_size:25,search:"",status:"all",creator:"",sort:"newest"};
@@ -94,6 +100,8 @@ async function loadView() {
   const ticket=++generation;
   if(view==='ai-approvals'){await loadAiApprovals();return;}
   if(view==='app-settings'){await loadAppSettings();return;}
+  if(view==='plans'){await loadPlans();return;}
+  if(view==='payments'){await loadPayments();return;}
   if(view==='announcements'){await loadAnnouncements();return;}
   if(view==="bot"){await loadBot();return;}
   if(view==="create"){createInvitation();return;}
@@ -141,7 +149,7 @@ async function loadView() {
   loading.remove();const rows=data[view],pagination=data.pagination;
   listState.page=pagination.page;
   const columns={
-    users:["Account","Status","Account time","Sessions","Created by","Created / sign-in / activity",""],
+    users:["Account","Status",paidPlans?"Plan":"Account time","Sessions","Created by","Created / sign-in / activity",""],
     invites:["Code","Status","Used by","Account allowance","Created by","Created","Code expires / redeemed",""],
     admins:["Administrator","Access","Accounts created / active","Ended accounts","Invites / referrals","Last login",""],
     activity:["When","Administrator","Action","Viewer"],
@@ -159,9 +167,11 @@ async function loadView() {
   pager.append(prev,el("span","Page "+pagination.page+" of "+pagination.pages+" · "+pagination.total+" records"),next);section.append(pager);
   if(view==="admins")section.append(el("p","Created/active/ended counts refer to direct admin-invite accounts. Referrals are shown separately. Deleted viewers leave anonymous totals only. Historical creator attribution is recovered only where the original invitation record still exists.","help"));
 }
+const PLAN_STATUS={free:"Free",trial:"Free trial",active:"Paid",legacy:"Unlimited (full access)"};
+function planText(p){return (p.status==="active"?p.name+" · Paid":PLAN_STATUS[p.status]||p.status)+(p.paid_until?" · ends "+new Date(p.paid_until*1000).toLocaleDateString():"");}
 function userRow(u) {
   const actions=el("div",undefined,"actions");actions.append(button("Manage",()=>editUser(u)));if(permitted("can_view_audit"))actions.append(button("View Activity",()=>userActivityView(u)));if(permitted("can_manage_bot"))actions.append(button("Telegram",()=>editTelegramContact(u,"users")));
-  return [cell(u.username,u.email+(u.telegram_contact_username?" · Saved Telegram: @"+u.telegram_contact_username:"")+(u.telegram_id?" · Telegram: "+(u.telegram_username?"@"+u.telegram_username:u.telegram_name)+" · "+u.telegram_id:"")),badge(u.status),cell(remaining(u.expires_at),u.status==='expired'?'Deletes after: '+date(Number(u.expires_at)+30*86400):date(u.expires_at)),String(u.active_sessions)+" / "+u.max_sessions,
+  return [cell(u.username,u.email+(u.telegram_contact_username?" · Saved Telegram: @"+u.telegram_contact_username:"")+(u.telegram_id?" · Telegram: "+(u.telegram_username?"@"+u.telegram_username:u.telegram_name)+" · "+u.telegram_id:"")),badge(u.status),(u.plan?cell(u.plan.status==="active"?u.plan.name:PLAN_STATUS[u.plan.status]||u.plan.status,u.plan.paid_until?remaining(u.plan.paid_until)+" · "+date(u.plan.paid_until):"No end date"):cell(remaining(u.expires_at),u.status==='expired'?'Deletes after: '+date(Number(u.expires_at)+30*86400):date(u.expires_at))),String(u.active_sessions)+" / "+u.max_sessions,
     cell(u.created_by_admin_name||"Unknown historical creator",u.origin==="bot_telegram"?"Telegram bot onboarding":u.origin==="referral"?"Via family / friend":u.origin==="admin_invite"?"Direct admin invite":"No surviving attribution"),cell(date(u.created_at),"Last sign-in: "+date(u.last_login_at)+" · Last active: "+date(u.last_active_at)),actions];
 }
 function inviteRow(i) {
@@ -195,6 +205,7 @@ function adminRow(a) {
 }
 function createInvitation() {
   const section=heading("Create invitation","Admin-issued access begins when the code is redeemed.");
+  if(paidPlans)section.append(el("p",PLANS_NOTE,"callout"));
   if(!permitted("can_create_invites")){section.append(el("p","The owner has not granted invitation creation."));return;}
   const card=el("div",undefined,"card");section.append(card);
   const f=form(card,async()=>{
@@ -224,6 +235,8 @@ function editUser(u) {
       const days=field(rf,'New access period (days)','extend_days',Math.min(30,admin.is_owner?3650:admin.permissions.max_duration_days),'number',{required:true,min:1,max:admin.is_owner?3650:admin.permissions.max_duration_days});submit(rf,'Reactivate account');
     },'primary'));
   }
+  if(paidPlans)body.append(el("p",PLANS_NOTE,"callout"));
+  if(u.plan)body.append(el("p","Plan: "+planText(u.plan)));
   if(u.telegram_id)body.append(el("p","Telegram: "+(u.telegram_username?"@"+u.telegram_username:u.telegram_name)+" · ID "+u.telegram_id+" · "+u.telegram_status));
   const f=form(body,async()=>{
     const changes={};

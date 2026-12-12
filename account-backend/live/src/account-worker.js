@@ -1,3 +1,13 @@
+// Paid plans (see account-backend/docs/SUBSCRIPTIONS.md). Everything below is inert unless SUBSCRIPTIONS=on.
+import { findReference, invoiceDownload, ordersAdmin, ordersRoute, sweepOrders } from "../../orders.js";
+import { accountTimeEnded, entitlements, makeUnlimited, openAccountSql, openSignup, redeemCode, startInvitedAccount, startTrial, subscriptionSources, subscriptionsAdmin, subscriptionsEnabled, sweepSubscriptions } from "../../subscriptions.js";
+import { sendRenewalReminders } from "../../reminders.js";
+import { processBroadcasts, sendDailySummary, sendInvoiceNudges } from "../../growth.js";
+import { createPlanReferral, findPlanReferral, hidePlanReferral, planReferralSummary, redeemPlanReferral } from "../../plan-referrals.js";
+import { createLinkCode, linkStatus } from "../../bot-link.js";
+import { blind, emailFields, emailTaken, encryptExisting, normalEmail, PII_FIELDS, unseal, unsealRows } from "../../pii.js";
+import { ADMIN_COMMANDS, CUSTOMER_COMMANDS, OWNER_COMMANDS, paymentUpdate, privateCommandName } from "../../bot-payments.js";
+import { appIsOutdated, updateRequiredText } from "./shims/app-controls.js";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
@@ -976,6 +986,7 @@ __name2(usageReport, "usageReport");
 __name22(usageReport, "usageReport");
 var DAY = 86400;
 var ADMIN_FLAGS = [
+  "can_approve_payments",
   "can_create_invites",
   "can_manage_all",
   "can_change_time",
@@ -2512,12 +2523,13 @@ async function moderation(env, id, text, cmd, s, m, updateId, telegram2, send2) 
 __name(moderation, "moderation");
 __name2(moderation, "moderation");
 __name22(moderation, "moderation");
+const reportRows = async (env, sql, ...v) => unsealRows(env, await rows(env, sql, ...v), PII_FIELDS);
 async function accountUpdateReport(env, auth) {
   if (!auth.isOwner && !auth.profile.can_manage_bot)
     fail("Reports require bot-management permission.", 403);
   const target = 27;
   const scoped = auth.isOwner || auth.profile.can_manage_all;
-  const users = await rows(env, `SELECT u.id,u.username,u.email,u.status,u.expires_at,
+  const users = await reportRows(env, `SELECT u.id,u.username,u.email,u.status,u.expires_at,
   (SELECT GROUP_CONCAT(COALESCE(NULLIF(m.username,''),'Telegram ID '||m.telegram_id),', ') FROM bot_members m WHERE m.account_id=u.id AND m.blocked=0) telegram,
   (SELECT m.telegram_id FROM bot_members m WHERE m.account_id=u.id) telegram_id,
   (SELECT m.name FROM bot_members m WHERE m.account_id=u.id) telegram_name,
@@ -3284,7 +3296,7 @@ async function securityApi(request, env, helpers) {
       if (!login2 || login2.length > 254)
         fail("Enter your username or email.");
       await limit(env, "reset:" + login2, 3, 3600);
-      const candidate = await q2(env, "SELECT * FROM users WHERE lower(username)=?1 OR lower(email)=?1", login2).first();
+      const candidate = await q2(env, "SELECT * FROM users WHERE lower(username)=?1 OR lower(email)=?1 OR (?2 IS NOT NULL AND email_hash=?2)", login2, await blind(env, login2)).first();
       if (body.recovery_code) {
         const code2 = String(body.recovery_code).replace(/[-\s]/g, "").toUpperCase();
         recovery = await q2(env, "SELECT * FROM account_recovery_grants WHERE token_hash=?1 AND expires_at>?2 AND used_at IS NULL AND challenge_id IS NULL", await securityHash(code2), now2()).first();
@@ -3535,7 +3547,7 @@ var fail2 = /* @__PURE__ */ __name22((message, status = 400) => {
 function validateControls(input) {
   if (!input || typeof input !== "object" || Array.isArray(input))
     fail2("Invalid app settings.");
-  if (Object.keys(input).some((k) => !["multiview_max", "provider_limits", "update", "revision"].includes(k)))
+  if (Object.keys(input).some((k) => !["multiview_max", "provider_limits", "update", "support", "revision"].includes(k)))
     fail2("Unknown app setting.");
   const max = input.multiview_max;
   if (!Number.isInteger(max) || max < 0 || max > 4)
@@ -3547,7 +3559,7 @@ function validateControls(input) {
     if (!Number.isInteger(limits[id]) || limits[id] < 0 || limits[id] > 4)
       fail2("Provider pane limits must be 0 (unknown) through 4.");
   const update = input.update;
-  if (!update || Object.keys(update).some((k) => !["version_code", "message", "url"].includes(k)) || !Number.isInteger(update.version_code) || update.version_code < 0 || update.version_code > 21e8)
+  if (!update || Object.keys(update).some((k) => !["version_code", "message", "url", "required", "mode"].includes(k)) || !Number.isInteger(update.version_code) || update.version_code < 0 || update.version_code > 21e8)
     fail2("Invalid update settings.");
   if (typeof update.message !== "string" || richLength(update.message) > 3500 || typeof update.url !== "string" || update.url.length > 2048)
     fail2("Update message or link is too long.");
@@ -3563,7 +3575,35 @@ function validateControls(input) {
   }
   if (update.version_code > 0 && (!update.message.trim() || !update.url))
     fail2("An update notice needs a message and HTTPS download page.");
-  return { multiview_max: max, provider_limits: Object.fromEntries(SOURCE_IDS.map((k) => [k, limits[k]])), update: { version_code: 0, message: "", url: "" } };
+  if (update.required !== void 0 && typeof update.required !== "boolean")
+    fail2("Required update must be on or off.");
+  if (update.mode !== void 0 && !["soft", "strict"].includes(update.mode))
+    fail2("Required update must be soft or strict.");
+  const required = update.required === true, mode = update.mode === "strict" ? "strict" : "soft";
+  if (required && update.version_code < 1)
+    fail2("Set the new version code before requiring the update.");
+  // Customer support links shown in the app, on invoices and in reminders (optional).
+  const support = input.support === void 0 ? {} : input.support;
+  if (!support || typeof support !== "object" || Array.isArray(support) || Object.keys(support).some((k) => !["whatsapp_url", "telegram_url"].includes(k)))
+    fail2("Invalid support links.");
+  const link = (value, hosts, label) => {
+    const text = typeof value === "string" ? value.trim() : "";
+    if (!text)
+      return "";
+    let parsed;
+    try {
+      parsed = new URL(text);
+    } catch {
+      fail2("Use a valid HTTPS " + label + " link.");
+    }
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || !hosts.includes(parsed.hostname) || text.length > 300)
+      fail2("Use an HTTPS " + label + " link (" + hosts[0] + ").");
+    return text;
+  };
+  return { multiview_max: max, provider_limits: Object.fromEntries(SOURCE_IDS.map((k) => [k, limits[k]])),
+    // Required (paid plans era): old apps are told to update with this version, message and link.
+    update: required ? { version_code: update.version_code, message: richPlain(update.message).trim().slice(0, 500), url: update.url.trim(), required: true, mode } : { version_code: 0, message: "", url: "", required: false, mode },
+    support: { whatsapp_url: link(support.whatsapp_url, ["wa.me", "api.whatsapp.com", "whatsapp.com", "www.whatsapp.com"], "WhatsApp"), telegram_url: link(support.telegram_url, ["t.me", "telegram.me"], "Telegram") } };
 }
 __name(validateControls, "validateControls");
 __name2(validateControls, "validateControls");
@@ -4114,6 +4154,9 @@ async function help(env, id, s) {
   const admin = await currentTelegramAdmin(env, id, s, telegram);
   const commands = await availableCommands(env, HOME_COMMANDS);
   const items = commands.map((c) => [c.buttonLabel, c.id]);
+  // Paid plans: plan, paying and invites (answered privately).
+  if (subscriptionsEnabled(env))
+    items.push(["\u{1F4C5} My plan & paying", "plan:me"], ["\u{1F381} Family & Friend invites", "ref:show"], ["\u{1F4AC} Message the owner", "plan:contact"]);
   items.push(["Channel search, status and AI tools", "tools:menu"]);
   items.push(["\u{1F464} User Commands", "user_commands"]);
   if (admin)
@@ -4179,6 +4222,19 @@ async function account(env, id, s, tokenOnly) {
     return send(env, id, "Your Charming MediaLab invitation token:\n" + inv.invite_code + await invitationCreatorLine(env, inv) + "\n\n" + (inv.status === "used" ? "Already used to register. Sign in using your app username and password." : "Use this once to register in the app.") + "\nKeep this token private.");
   }
   const count = u ? await q2(env, "SELECT COUNT(*) n FROM sessions WHERE user_id=?1 AND revoked=0 AND expires_at>?2", u.id, now2()).first() : null;
+  // Paid plans: the plan and its end date matter, not the account's own (empty) end date.
+  if (u && subscriptionsEnabled(env)) {
+    const plan = await q2(env, "SELECT s.status,s.paid_until,p.name FROM sub_accounts s LEFT JOIN sub_plans p ON p.id=s.plan_id WHERE s.user_id=?1", u.id).first().catch(() => null);
+    const left = plan?.paid_until ? Math.max(0, Math.ceil((plan.paid_until - now2()) / 86400)) : null;
+    const planLine = !plan || plan.status === "free" ? "Plan: Free (Breadcrumbs)" : plan.status === "trial" ? "Plan: Free trial (" + (plan.name || "") + ")" : plan.status === "legacy" ? "Plan: Unlimited (full access)" : "Plan: " + (plan.name || "Member");
+    return send(env, id, `My Account
+Username: ${u.username}
+Status: ${u.status}
+${planLine}
+${plan?.paid_until ? "Plan ends: " + new Date(plan.paid_until * 1e3).toISOString().slice(0, 10) + " (" + left + " days left)" : "Plan ends: no end date"}
+Active logins: ${count.n} of ${u.max_sessions}
+Telegram: Linked`, keyboard2([["\u{1F4C5} My plan", "plan:me"], ["\u{1F4B3} Pay or renew", "buy:start"], ["\u{1F9FE} My invoices", "inv:list"], ["\u{1F511} My Token", "token"], ["Contact an Admin", "contact"]]));
+  }
   return send(env, id, u ? `My Account
 Username: ${u.username}
 Status: ${u.status}
@@ -4535,6 +4591,24 @@ async function handleUpdate(env, u, s) {
   if (privateChat && String(m.chat.id) !== String(user.id))
     return;
   let incoming = u.message?.text || "";
+  const payMessage = !cb && await payIngress(env, u.message);
+  if (payMessage === "help")
+    incoming = "Mr Charm help";
+  if (payMessage === true) {
+    const payId = String(user.id);
+    await member(env, user);
+    const payWindow = Math.floor(now2() / 60);
+    await q2(env, "INSERT INTO bot_rate VALUES(?1,?2,1) ON CONFLICT(telegram_id) DO UPDATE SET count=CASE WHEN window=excluded.window THEN count+1 ELSE 1 END,window=excluded.window", payId, payWindow).run();
+    if ((await q2(env, "SELECT count FROM bot_rate WHERE telegram_id=?1", payId).first()).count > 12)
+      return;
+    if (!privateChat) {
+      // Account and payment commands typed in the group are answered only to that person.
+      await send({ ...env, BOT_GROUP_REPLY: { chat_id: s.group_id, user_id: payId, message_thread_id: m.message_thread_id } }, payId, "For your privacy I only do that in a private chat with me. Open a private chat with me, press Start, then send it again.", activate2(s));
+      return;
+    }
+    await paymentUpdate({ ...env, BOT_INTERACTION: { recipient: payId, generation: crypto.randomUUID() } }, payId, u, m, incoming, null, true);
+    return;
+  }
   const pendingFeed=privateChat&&await charmFeedIngress(env,u.message);
   if(pendingFeed&&!isAddressed(incoming))incoming="Mr Charm "+incoming;
   const naturalAI = await charmAIIngress(env, u.message, s);
@@ -4588,6 +4662,7 @@ async function handleUpdate(env, u, s) {
         return await send(env, id, charmThreatReply(threatKind));
       }
     }
+    if (await charmPayRoute(env, id, u, m, text, cb, privateChat, s))return;
     if (pendingFeed && await charmUserFeedFlow(env,id,charmFeatureText(text),s,m,cb))return;
     if(await charmFeatures(env,id,text,s,m,cb))return;
     if (destination)
@@ -4776,6 +4851,8 @@ async function talkToAction(env, u) {
     if (!data && /^(?:yes|yeah|yep|y|ok|okay|sure|confirm|approve|do it|go ahead)$/.test(n)) data = offered.find((x) => /^(?:yes|confirm|approve|allow|continue|send|publish)/i.test(x.label))?.data || null;
     if (!data && /^(?:no|nope|n|cancel|deny|stop|decline|don t)$/.test(n)) data = offered.find((x) => /^(?:no|deny|cancel|decline|stop|back)/i.test(x.label))?.data || null;
   }
+  // "Mr Charm pay", "Mr Charm approve CM-..." and other plan words go to the payment handler, not the AI.
+  if (!data && payWordsCommand(env, said)) return u;
   if (!data && env.AI && said.length <= 300) data = await talkClassify(env, said, offered);
   if (data === "none") return { ...u, charmFreeText: true };
   if (data && typeof data === "object") {
@@ -4821,7 +4898,7 @@ async function webhook(request, env) {
   const s = await settings(env);
   if (!s.enabled)
     return new Response("OK");
-  if (u.message && !u.message.new_chat_members?.length && !isAddressed(u.message.text || "") && !(u.message.chat?.type === "private" && isInternalStart(u.message.text || "")) && !await charmAIIngress(env, u.message, s))
+  if (u.message && !u.message.new_chat_members?.length && !isAddressed(u.message.text || "") && !(u.message.chat?.type === "private" && isInternalStart(u.message.text || "")) && !await charmAIIngress(env, u.message, s) && !await payIngress(env, u.message))
     return new Response("OK");
   const r = await q2(env, "INSERT INTO bot_updates VALUES(?1,'processing',?2) ON CONFLICT(id) DO UPDATE SET status='processing',updated_at=excluded.updated_at WHERE bot_updates.status='failed' OR (bot_updates.status='processing' AND bot_updates.updated_at<?2-60)", u.update_id, now2()).run();
   if (!r.meta.changes) {
@@ -5497,8 +5574,14 @@ var USER_SORTS = { newest: "u.created_at DESC,u.id", oldest: "u.created_at,u.id"
 var INVITE_SORTS = { newest: "i.created_at DESC,i.id", oldest: "i.created_at,i.id", expires_soon: "i.expires_at IS NULL,i.expires_at,i.id", duration: "i.account_duration_days IS NULL,i.account_duration_days,i.id", creator: "creator.username COLLATE NOCASE,i.created_at DESC,i.id" };
 var ADMIN_SORTS = { newest: "u.created_at DESC,u.id", oldest: "u.created_at,u.id", alphabetical: "u.username COLLATE NOCASE,u.id", accounts_created: "st.accounts_created DESC,u.id", last_login: "u.last_login_at DESC,u.id" };
 var stmt = /* @__PURE__ */ __name22((env, sql, values = []) => values.length ? env.DB.prepare(sql).bind(...values) : env.DB.prepare(sql), "stmt");
-var rows2 = /* @__PURE__ */ __name22(async (env, sql, values = []) => (await stmt(env, sql, values).all()).results || [], "rows");
-var first = /* @__PURE__ */ __name22((env, sql, values = []) => stmt(env, sql, values).first(), "first");
+// Emails and payment notes are decrypted here, as they are read (see pii.js).
+var rows2 = /* @__PURE__ */ __name22(async (env, sql, values = []) => unsealRows(env, (await stmt(env, sql, values).all()).results || [], PII_FIELDS), "rows");
+var first = /* @__PURE__ */ __name22(async (env, sql, values = []) => {
+  const r = await stmt(env, sql, values).first();
+  if (r)
+    await unsealRows(env, [r], PII_FIELDS);
+  return r;
+}, "first");
 var changes = /* @__PURE__ */ __name22((result) => Number(result?.meta?.changes || 0), "changes");
 var allowedBody = /* @__PURE__ */ __name22((body, keys) => {
   for (const key of Object.keys(body))
@@ -5506,6 +5589,15 @@ var allowedBody = /* @__PURE__ */ __name22((body, keys) => {
       throw policyError(`Unsupported field: ${key}`, 400);
 }, "allowedBody");
 var permissionProfile = /* @__PURE__ */ __name22((row) => Object.fromEntries(PROFILE_KEYS.map((key) => [key, Number(row[key])])), "permissionProfile");
+// Paid plans on: every admin sees each account's plan, status and end date (never money amounts).
+async function withPlans(env, list) {
+  if (!subscriptionsEnabled(env) || !list.length)
+    return list;
+  const found = await rows2(env, `SELECT s.user_id,s.status,s.paid_until,p.name FROM sub_accounts s LEFT JOIN sub_plans p ON p.id=s.plan_id
+    WHERE s.user_id IN (${list.map((_, i) => "?" + (i + 1)).join(",")})`, list.map((u) => u.id)).catch(() => []);
+  const byId = Object.fromEntries(found.map((r) => [r.user_id, r]));
+  return list.map((u) => ({ ...u, plan: byId[u.id] ? { status: byId[u.id].status, name: byId[u.id].name, paid_until: byId[u.id].paid_until === null ? null : Number(byId[u.id].paid_until) } : { status: "free", name: "Breadcrumbs", paid_until: null } }));
+}
 async function resolveAdminAccess(env, user) {
   if (user.role !== "admin")
     throw policyError("Administrator permission required.");
@@ -5540,7 +5632,11 @@ function searchWhere(options, where, values, columns) {
   if (!options.search)
     return;
   values.push(options.pattern);
-  where.push(`(${columns.map((column) => `${column} LIKE ?${values.length} ESCAPE '\\'`).join(" OR ")})`);
+  const like = values.length;
+  // Emails are encrypted: a full address is matched by its fingerprint.
+  if (options.emailHash)
+    values.push(options.emailHash);
+  where.push(`(${columns.map((column) => `${column} LIKE ?${like} ESCAPE '\\'`).join(" OR ")}${options.emailHash ? ` OR u.email_hash=?${values.length}` : ""})`);
 }
 __name(searchWhere, "searchWhere");
 __name2(searchWhere, "searchWhere");
@@ -5604,8 +5700,12 @@ async function handleAdminRequest(request, env, helpers) {
     return appControlsAdmin(request, env, auth, helpers);
   if (path.startsWith("/admin/bot/"))
     return botAdmin(request, env, auth, helpers);
+  if (path.startsWith("/admin/subscription"))
+    return subscriptionsAdmin(request, env, auth, helpers);
+  if (path.startsWith("/admin/orders") || path.startsWith("/admin/payment-methods"))
+    return ordersAdmin(request, env, auth, helpers);
   if (path === "/admin/me" && method === "GET")
-    return json2({ success: true, admin: { ...publicUser2(auth.user), is_owner: auth.isOwner, permissions: permissionProfile(auth.profile) } });
+    return json2({ success: true, paid_plans: subscriptionsEnabled(env), admin: { ...publicUser2(auth.user), is_owner: auth.isOwner, permissions: permissionProfile(auth.profile) } });
   if (path === "/admin/bot-ai-approvals" && method === "GET") {
     if (!auth.isOwner) throw policyError("Only the owner can review AI action requests.");
     await env.DB.prepare("UPDATE bot_ai_approvals SET status='expired',revision=revision+1 WHERE status='pending' AND expires_at<=?1").bind(now22).run();
@@ -5653,6 +5753,7 @@ async function handleAdminRequest(request, env, helpers) {
   }
   if (path === "/admin/users" && method === "GET") {
     const options = listingOptions(url, USER_SORTS), values = [now22], where = ["?1>=0", "u.role='user'", scope(auth, "a.admin_user_id", values)];
+    options.emailHash = await blind(env, normalEmail(options.search));
     searchWhere(options, where, values, ["u.username", "u.email", "tm.username", "tm.telegram_id", "ti.invite_code", "tc.username", "tc.telegram_id"]);
     creatorWhere(url, auth, where, values, "CASE WHEN EXISTS(SELECT 1 FROM bot_invitation_sources bs WHERE bs.account_id=u.id) THEN 'bot_telegram' ELSE a.admin_user_id END");
     const status = url.searchParams.get("status") || "all";
@@ -5674,7 +5775,7 @@ async function handleAdminRequest(request, env, helpers) {
       values,
       "tc.username AS telegram_contact_username,tc.telegram_id AS telegram_contact_id,tm.telegram_id,tm.username AS telegram_username,tm.name AS telegram_name,tm.status AS telegram_status,u.id,u.username,u.email,u.role,u.status,u.max_sessions,u.created_at,u.activated_at,u.expires_at,u.last_login_at,(SELECT MAX(s.last_activity_at) FROM sessions s WHERE s.user_id=u.id) AS last_active_at,a.admin_user_id AS authorizing_admin_id,CASE WHEN EXISTS(SELECT 1 FROM bot_invitation_sources bs WHERE bs.account_id=u.id) THEN NULL ELSE a.admin_user_id END AS created_by_admin_id,CASE WHEN EXISTS(SELECT 1 FROM bot_invitation_sources bs WHERE bs.account_id=u.id) THEN 'bot_telegram' ELSE a.origin END AS origin,CASE WHEN EXISTS(SELECT 1 FROM bot_invitation_sources bs WHERE bs.account_id=u.id) THEN 'Mr Charm' ELSE creator.username END AS created_by_admin_name,(SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id AND s.revoked=0 AND s.expires_at>?1) AS active_sessions"
     );
-    return json2({ success: true, users: result.data, pagination: result.pagination });
+    return json2({ success: true, users: await withPlans(env, result.data), pagination: result.pagination });
   }
   if (path === "/admin/invites" && method === "GET") {
     const options = listingOptions(url, INVITE_SORTS), values = [], where = [scope(auth, "i.created_by_user_id", values)];
@@ -5744,7 +5845,7 @@ async function handleAdminRequest(request, env, helpers) {
     if (!userMatch[2] && method === "GET") {
       const safe = Object.fromEntries(["id", "username", "email", "role", "status", "max_sessions", "created_at", "activated_at", "expires_at", "last_login_at"].map((key) => [key, user[key]]));
       const tm = await first(env, "SELECT telegram_id,username AS telegram_username,name AS telegram_name,status AS telegram_status FROM bot_members WHERE account_id=?1", [user.id]);
-      return json2({ success: true, user: { ...safe, ...tm } });
+      return json2({ success: true, user: (await withPlans(env, [{ ...safe, ...tm }]))[0] });
     }
     if (userMatch[2] === "logout" && method === "POST") {
       demandPermission(auth, "can_force_logout");
@@ -5829,6 +5930,13 @@ async function handleAdminRequest(request, env, helpers) {
         stmt(env, "UPDATE users SET status=?1,max_sessions=?2,expires_at=?3 WHERE id=?4 AND role='user'", [status, sessions, expiry, user.id]),
         stmt(env, "UPDATE sessions SET revoked=1 WHERE user_id=?1 AND (?2!='active' OR id IN (SELECT id FROM sessions WHERE user_id=?1 AND revoked=0 AND expires_at>?3 ORDER BY created_at,id LIMIT MAX(0,(SELECT COUNT(*) FROM sessions WHERE user_id=?1 AND revoked=0 AND expires_at>?3)-?4)))", [user.id, status, now22, sessions])
       ]);
+      // A member from before paid plans keeps everything until this date, so their plan follows it.
+      if (expiry !== user.expires_at)
+        await stmt(env, "UPDATE sub_accounts SET paid_until=?2 WHERE user_id=?1 AND status='legacy'", [user.id, expiry]).run().catch(() => {
+        });
+      // Paid plans on: "Unlimited" (owner only) means full access for good.
+      if (body.expires_at === null)
+        await makeUnlimited(env, user.id, auth.user.id);
       await audit2(env, user.id, auth.user.id, "user_updated", JSON.stringify({ status, max_sessions: sessions, expires_at: expiry }));
       return json2({ success: true, message: expiredViewer(user, now22) && status === "active" ? "Account reactivated. The user can sign in with their existing credentials." : "User updated." });
     }
@@ -5880,6 +5988,7 @@ async function handleAdminRequest(request, env, helpers) {
     if (!auth.isOwner)
       throw policyError("Only the owner can view and manage the administrator directory.");
     const options = listingOptions(url, ADMIN_SORTS), values = [now22], where = ["?1>=0", "u.role='admin'"];
+    options.emailHash = await blind(env, normalEmail(options.search));
     searchWhere(options, where, values, ["u.username", "u.email", "tc.username", "tc.telegram_id"]);
     const status = url.searchParams.get("status") || "all";
     if (["enabled", "disabled"].includes(status)) {
@@ -5931,11 +6040,12 @@ async function handleAdminRequest(request, env, helpers) {
     if (!/^[a-z0-9._-]{3,32}$/.test(username) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 12 || password.length > 256)
       throw policyError("Enter a valid username/email and an administrator password of 12\u2013256 characters.", 400);
     const profile = normalizeAdminProfile(body.permissions || {}), id = crypto.randomUUID();
-    if (await first(env, "SELECT id FROM users WHERE username=?1 OR email=?2", [username, email]))
+    if (await first(env, "SELECT id FROM users WHERE username=?1", [username]) || await emailTaken(env, email))
       throw policyError("That username or email already belongs to an account. Choose Use existing user to add admin access to it.", 409);
     const viewingDays = body.viewing_days === void 0 ? void 0 : body.viewing_days === null ? null : integer(body.viewing_days, 1, 3650, "Viewing days");
+    const adminEmail = await emailFields(env, email);
     await env.DB.batch([
-      stmt(env, "INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at) VALUES(?1,?2,?3,?4,'admin',?5,2,?6,?6)", [id, username, email, await hashPassword2(password), "active", now22]),
+      stmt(env, "INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,email_hash) VALUES(?1,?2,?3,?4,'admin',?5,2,?6,?6,?7)", [id, username, adminEmail.stored, await hashPassword2(password), "active", now22, adminEmail.hash]),
       stmt(env, `INSERT INTO admin_profiles(user_id,${PROFILE_KEYS.join(",")}) VALUES(?1,${PROFILE_KEYS.map((_, i) => `?${i + 2}`).join(",")})`, [id, ...PROFILE_KEYS.map((key) => profile[key])]),
       stmt(env, "INSERT INTO admin_account_stats(admin_user_id) VALUES(?1)", [id]),
       ...viewingDays === void 0 ? [] : [
@@ -6380,6 +6490,13 @@ async function registerInvitedAccount(request, env, helpers) {
     throw policyError("Enter a valid username and email.", 400);
   if (password.length < 8 || password.length > 256)
     throw policyError("Use a password of 8\u2013256 characters.", 400);
+  // A Family & Friend code from a 12-month or 2-year plan (paid plans on).
+  const friend = await findPlanReferral(env, code);
+  if (friend) {
+    if (friend.error)
+      throw policyError(friend.error, friend.status);
+    return registerFriend(env, helpers, friend.referral, { username, email, password });
+  }
   const adminInvite = await env.DB.prepare("SELECT * FROM invites WHERE invite_code=?1").bind(code).first();
   const referral = adminInvite ? null : await env.DB.prepare("SELECT * FROM referral_invites WHERE invite_code=?1").bind(code).first();
   const invitation = adminInvite || referral;
@@ -6407,13 +6524,18 @@ async function registerInvitedAccount(request, env, helpers) {
   }
   const id = crypto.randomUUID(), hash = await hashPassword2(password);
   now22 = Math.floor(Date.now() / 1e3);
+  // The email is stored encrypted (?8 / ?7 below), with a fingerprint that keeps emails unique.
+  // ?3 stays the readable address: the Telegram approval record is compared against it.
+  if (await emailTaken(env, email))
+    throw policyError("That username or email is already registered.", 409);
+  const ef = await emailFields(env, email);
   const parameters = [id, username, email, hash, now22, invitation.id];
   let statements;
   if (adminInvite) {
     statements = [
-      env.DB.prepare(`INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,expires_at)
-        SELECT ?1,?2,?3,?4,'user','active',i.max_sessions,?5,?5,
-          CASE WHEN i.account_duration_days IS NULL THEN NULL ELSE ?5+i.account_duration_days*${DAY} END
+      env.DB.prepare(`INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,expires_at,email_hash)
+        SELECT ?1,?2,?8,?4,'user','active',i.max_sessions,?5,?5,
+          CASE WHEN i.account_duration_days IS NULL THEN NULL ELSE ?5+i.account_duration_days*${DAY} END,?9
         FROM invites i JOIN users creator ON creator.id=i.created_by_user_id
         JOIN admin_profiles p ON p.user_id=creator.id JOIN admin_account_stats st ON st.admin_user_id=creator.id
         LEFT JOIN admin_owner o ON o.user_id=creator.id
@@ -6430,21 +6552,21 @@ async function registerInvitedAccount(request, env, helpers) {
             AND i.expires_at IS NOT NULL AND i.expires_at-i.created_at<=p.max_invite_valid_days*${DAY}
             AND st.accounts_created<p.max_accounts_total
             AND (SELECT COUNT(*) FROM admin_user_attribution a JOIN users u ON u.id=a.user_id
-              WHERE a.admin_user_id=p.user_id AND a.origin='admin_invite' AND (u.expires_at IS NULL OR u.expires_at>?5))<p.max_open_accounts))`).bind(...parameters, challengeHash),
+              WHERE a.admin_user_id=p.user_id AND a.origin='admin_invite' AND ${openAccountSql(env, "u", "?5")})<p.max_open_accounts))`).bind(...parameters, challengeHash, ef.stored, ef.hash),
       env.DB.prepare("UPDATE invites SET status='used',redeemed_by_user_id=?1,redeemed_at=?2 WHERE id=?3 AND status='unused' AND EXISTS(SELECT 1 FROM users WHERE id=?1)").bind(id, now22, invitation.id),
       env.DB.prepare(`INSERT INTO admin_user_attribution(user_id,admin_user_id,origin,created_at)
         SELECT ?1,created_by_user_id,'admin_invite',?2 FROM invites WHERE id=?3 AND redeemed_by_user_id=?1`).bind(id, now22, invitation.id)
     ];
   } else {
     statements = [
-      env.DB.prepare(`INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,expires_at)
-        SELECT ?1,?2,?3,?4,'user','active',MIN(i.max_sessions,u.max_sessions),?5,?5,MIN(i.grant_expires_at,u.expires_at)
+      env.DB.prepare(`INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,expires_at,email_hash)
+        SELECT ?1,?2,?7,?4,'user','active',MIN(i.max_sessions,u.max_sessions),?5,?5,MIN(i.grant_expires_at,u.expires_at),?8
         FROM referral_invites i JOIN users u ON u.id=i.owner_user_id
         WHERE i.id=?6 AND i.status='unused' AND i.expires_at>?5
           AND (u.role='user' OR EXISTS(SELECT 1 FROM admin_profiles p WHERE p.user_id=u.id AND p.viewer_access=1)) AND u.status='active' AND u.expires_at IS NOT NULL AND u.expires_at>?5
           AND i.grant_expires_at IS NOT NULL AND i.grant_expires_at>?5
           AND EXISTS(SELECT 1 FROM referral_slots s WHERE s.owner_user_id=u.id AND s.invite_id=i.id AND s.consumed_at IS NULL)
-          AND EXISTS(SELECT 1 FROM referral_network_slots n WHERE n.owner_user_id=u.id AND n.invite_id=i.id)`).bind(...parameters),
+          AND EXISTS(SELECT 1 FROM referral_network_slots n WHERE n.owner_user_id=u.id AND n.invite_id=i.id)`).bind(...parameters, ef.stored, ef.hash),
       env.DB.prepare("UPDATE referral_invites SET status='active',redeemed_by_user_id=?1,redeemed_at=?2 WHERE id=?3 AND status='unused' AND EXISTS(SELECT 1 FROM users WHERE id=?1)").bind(id, now22, invitation.id),
       env.DB.prepare(`UPDATE referral_slots SET invite_id=NULL,consumed_at=?2 WHERE invite_id=?3
         AND EXISTS(SELECT 1 FROM referral_invites WHERE id=?3 AND redeemed_by_user_id=?1)`).bind(id, now22, invitation.id),
@@ -6459,14 +6581,46 @@ async function registerInvitedAccount(request, env, helpers) {
   try {
     results = await env.DB.batch(statements);
   } catch (error) {
-    if (/UNIQUE constraint failed: users\.(username|email)/i.test(String(error.message)))
+    if (/UNIQUE constraint failed: users\.(username|email|email_hash)/i.test(String(error.message)))
       throw policyError("That username or email is already registered.", 409);
     throw error;
   }
   if (Number(results[0]?.meta?.changes || 0) !== 1)
     throw policyError("This code is no longer available, or its issuer's access or limits changed. Request another invitation.", 409);
+  // Paid plans on: the new account starts on the free plan with no end date.
+  await startInvitedAccount(env, id);
   const user = await env.DB.prepare("SELECT * FROM users WHERE id=?1").bind(id).first();
+  if (user)
+    user.email = await unseal(env, user.email);
   const issued = await issueSession2(env, user, now22, "account_registered");
+  return json2({ success: true, token: issued.token, session_expires_at: issued.expiresAt, user: publicUser2(user) }, 201);
+}
+// A friend joins with a plan invite: a new account on the invite's plan, then the free plan.
+async function registerFriend(env, helpers, referral, { username, email, password }) {
+  const { json: json2, hashPassword: hashPassword2, issueSession: issueSession2, publicUser: publicUser2, audit: audit2 } = helpers;
+  const id = crypto.randomUUID(), now22 = Math.floor(Date.now() / 1e3), hash = await hashPassword2(password);
+  if (await emailTaken(env, email))
+    throw policyError("That username or email is already registered.", 409);
+  const ef = await emailFields(env, email);
+  try {
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO users(id,username,email,password_hash,role,status,max_sessions,created_at,activated_at,expires_at,email_hash) VALUES(?1,?2,?3,?4,'user','active',1,?5,?5,NULL,?6)").bind(id, username, ef.stored, hash, now22, ef.hash),
+      // The friend counts under the same admin as the customer who invited them.
+      env.DB.prepare("INSERT INTO admin_user_attribution(user_id,admin_user_id,origin,created_at) SELECT ?1,a.admin_user_id,'referral',?2 FROM admin_user_attribution a WHERE a.user_id=?3").bind(id, now22, referral.owner_user_id)
+    ]);
+  } catch (error) {
+    if (/UNIQUE constraint failed: users\.(username|email|email_hash)/i.test(String(error.message)))
+      throw policyError("That username or email is already registered.", 409);
+    throw error;
+  }
+  await startInvitedAccount(env, id);
+  if (!await redeemPlanReferral(env, referral, id))
+    await audit2(env, id, null, "friend_code_raced", null);
+  const user = await env.DB.prepare("SELECT * FROM users WHERE id=?1").bind(id).first();
+  if (user)
+    user.email = await unseal(env, user.email);
+  const issued = await issueSession2(env, user, now22, "account_registered");
+  await audit2(env, id, null, "account_registered_friend", null);
   return json2({ success: true, token: issued.token, session_expires_at: issued.expiresAt, user: publicUser2(user) }, 201);
 }
 __name(registerInvitedAccount, "registerInvitedAccount");
@@ -6557,6 +6711,44 @@ var worker_default = {
       }
       if (path === "/content/access" && request.method === "GET")
         return await createContentAccess(request, env);
+      // Paid plans (all inert unless SUBSCRIPTIONS=on; see subscriptions.js).
+      if (path === "/me/entitlements" && request.method === "GET") {
+        const auth = await requireUser(request, env);
+        if (!auth.ok)
+          return auth.response;
+        return json({ success: true, entitlements: await entitlements(env, auth.user) });
+      }
+      if (path === "/trial/start" && request.method === "POST") {
+        const auth = await requireUser(request, env);
+        if (!auth.ok)
+          return auth.response;
+        return json({ success: true, entitlements: await startTrial(env, auth.user, await safeJson(request)) });
+      }
+      if (path === "/redeem" && request.method === "POST") {
+        const auth = await requireUser(request, env);
+        if (!auth.ok)
+          return auth.response;
+        return json({ success: true, entitlements: await redeemCode(env, auth.user, await safeJson(request)) });
+      }
+      if (path.startsWith("/invoice/") && request.method === "GET" && subscriptionsEnabled(env))
+        return await invoiceDownload(request, env);
+      if ((path === "/orders" || path.startsWith("/orders/")) && subscriptionsEnabled(env)) {
+        const auth = await requireUser(request, env);
+        if (!auth.ok)
+          return auth.response;
+        return await ordersRoute(request, env, auth.user, { json, safeJson });
+      }
+      // Link this app account to Mr. Charm (Telegram): status, or a one-time link.
+      if (path === "/me/telegram-link" && ["GET", "POST"].includes(request.method)) {
+        const auth = await requireUser(request, env);
+        if (!auth.ok)
+          return auth.response;
+        return json({ success: true, link: request.method === "GET" ? await linkStatus(env, auth.user) : await createLinkCode(env, auth.user) });
+      }
+      if (path === "/auth/signup" && request.method === "POST")
+        return await openSignup(request, env, { safeJson, json, hashPassword, issueSession, publicUser, audit });
+      if (path === "/checkout" && request.method === "POST" && subscriptionsEnabled(env))
+        return json({ success: false, code: "payments_not_ready", error: "Online payment is not set up yet. Use a gift code, or contact support." }, 501);
       if (path === "/me" && request.method === "DELETE") {
         const auth = await requireUser(request, env);
         if (!auth.ok)
@@ -6572,6 +6764,25 @@ var worker_default = {
         }
         await deleteAccountData(env, auth.user.id, "user_canceled");
         return json({ success: true, message: "Account and personal data permanently deleted." });
+      }
+      // Paid plans on: Family & Friend invites come from 12-month and 2-year plans (plan-referrals.js).
+      if (path.startsWith("/referrals") && subscriptionsEnabled(env)) {
+        const auth = await requireUser(request, env);
+        if (!auth.ok)
+          return auth.response;
+        const hideMatch = path.match(/^\/referrals\/invites\/([0-9a-f-]{36})$/);
+        if (path === "/referrals" && request.method === "GET")
+          return json({ success: true, referral: await planReferralSummary(env, auth.user) });
+        if (path === "/referrals/invites" && request.method === "POST") {
+          const invitation = await createPlanReferral(env, auth.user);
+          await audit(env, auth.user.id, auth.user.id, "referral_invite_created", null);
+          return json({ success: true, invitation, referral: await planReferralSummary(env, auth.user) }, 201);
+        }
+        if (hideMatch && request.method === "DELETE") {
+          await hidePlanReferral(env, auth.user, hideMatch[1]);
+          return json({ success: true, referral: await planReferralSummary(env, auth.user) });
+        }
+        return json({ success: false, error: "Route not found." }, 404);
       }
       if (path === "/referrals" && request.method === "GET") {
         const auth = await requireUser(request, env);
@@ -6611,20 +6822,31 @@ var worker_default = {
       return json({ success: false, error: "Route not found." }, 404);
     } catch (error) {
       const status = Number(error?.status || 500);
-      if (status >= 500) {
+      // Only our own reason codes ("free_unavailable", "update_required" ...) count as deliberate;
+      // system errors (database, network: codes like ERR_...) stay hidden from users and are recorded.
+      const deliberate = typeof error?.code === "string" && /^[a-z][a-z_]{2,40}$/.test(error.code) && Number.isInteger(error?.status);
+      if (status >= 500 && !deliberate) {
         console.error(JSON.stringify({ event: "account_service_error", status }));
         if (ctx)
           ctx.waitUntil(recordServiceError(env));
         else
           await recordServiceError(env);
       }
-      return json({ success: false, error: status >= 500 ? "The account service could not complete this request." : error.message }, status);
+      return json({ success: false, error: status >= 500 && !deliberate ? "The account service could not complete this request." : error.message, ...deliberate ? { code: String(error.code) } : {} }, status);
     }
   },
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(purgeExpiredAccounts(env, 1e3));
     ctx.waitUntil(botScheduled(env));
     ctx.waitUntil(charmAlertTick(env,_event));
+    ctx.waitUntil(sweepSubscriptions(env));
+    ctx.waitUntil(sweepOrders(env));
+    ctx.waitUntil(sendRenewalReminders(env));
+    ctx.waitUntil(sendInvoiceNudges(env));
+    ctx.waitUntil(sendDailySummary(env));
+    ctx.waitUntil(processBroadcasts(env));
+    // Encrypts personal data written before PII_KEY was set, a batch at a time.
+    ctx.waitUntil(encryptExisting(env));
   }
 };
 async function setupAdmin(request, env) {
@@ -6645,9 +6867,10 @@ async function setupAdmin(request, env) {
   }
   const id = crypto.randomUUID();
   const now22 = unixNow();
+  const ef = await emailFields(env, email);
   await env.DB.prepare(`INSERT INTO users
-    (id, username, email, password_hash, role, status, max_sessions, created_at, activated_at)
-    VALUES (?1, ?2, ?3, ?4, 'admin', 'active', 5, ?5, ?5)`).bind(id, username, email, await hashPassword(password), now22).run();
+    (id, username, email, password_hash, role, status, max_sessions, created_at, activated_at, email_hash)
+    VALUES (?1, ?2, ?3, ?4, 'admin', 'active', 5, ?5, ?5, ?6)`).bind(id, username, ef.stored, await hashPassword(password), now22, ef.hash).run();
   await audit(env, id, id, "initial_admin_created", null);
   return json({ success: true, message: "Charming MediaLab administrator created successfully.", admin: { id, username, email } }, 201);
 }
@@ -6666,7 +6889,9 @@ async function login(request, env) {
   const password = String(body.password || "");
   if (!loginValue || !password)
     return json({ success: false, error: "Username/email and password are required." }, 400);
-  const user = await env.DB.prepare("SELECT * FROM users WHERE lower(username) = ?1 OR lower(email) = ?1 LIMIT 1").bind(loginValue).first();
+  const user = await env.DB.prepare("SELECT * FROM users WHERE lower(username) = ?1 OR lower(email) = ?1 OR (?2 IS NOT NULL AND email_hash = ?2) LIMIT 1").bind(loginValue, await blind(env, loginValue)).first();
+  if (user)
+    user.email = await unseal(env, user.email);
   if (!user || !await verifyPassword(password, user.password_hash)) {
     if (user) await audit(env, user.id, null, "login_failed", null);
     return json({ success: false, error: "Invalid username/email or password." }, 401);
@@ -6675,8 +6900,17 @@ async function login(request, env) {
   if (user.role !== "admin" && user.status === "disabled")
     return json({ success: false, error: "This Charming MediaLab account has been disabled." }, 403);
   if (user.role !== "admin" && (user.status === "expired" || user.expires_at !== null && Number(user.expires_at) <= now22)) {
-    await retainExpiredViewer(env, user.id, now22);
-    return json({ success: false, error: "This Charming MediaLab account has expired. Contact an administrator to reactivate it within 30 days of expiration." }, 403);
+    // Paid plans on: time running out means the free plan, never a lost account.
+    if (!await planTimeEnded(env, user)) {
+      await retainExpiredViewer(env, user.id, now22);
+      return json({ success: false, error: "This Charming MediaLab account has expired. Contact an administrator to reactivate it within 30 days of expiration." }, 403);
+    }
+  }
+  // Strict required update: an out-of-date app cannot sign a customer in; the app shows this message.
+  if (user.role !== "admin") {
+    const policy = await appControls(env);
+    if (appIsOutdated(policy, request) && policy.update.mode === "strict")
+      return json({ success: false, code: "update_required", error: updateRequiredText(policy) }, 426);
   }
   await env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE user_id = ?1 AND revoked = 0 AND expires_at <= ?2").bind(user.id, now22).run();
   const countRow = await env.DB.prepare("SELECT COUNT(*) AS count FROM sessions WHERE user_id = ?1 AND revoked = 0 AND expires_at > ?2").bind(user.id, now22).first();
@@ -6732,6 +6966,13 @@ async function deleteAccountData(env, userId, reason, expiredBefore = null) {
       );
     }
   }
+  if (subscriptionsEnabled(env) && expiredBefore === null)
+    await env.DB.batch([
+      env.DB.prepare("UPDATE sub_order_proofs SET file_id=NULL,caption='',telegram_id=NULL,deleted_at=?2 WHERE order_id IN (SELECT id FROM sub_orders WHERE user_id=?1)").bind(userId, now22),
+      env.DB.prepare("UPDATE sub_orders SET status='canceled',decided_at=?2 WHERE user_id=?1 AND status IN('open','submitted')").bind(userId, now22),
+      env.DB.prepare("DELETE FROM sub_reminders WHERE user_id=?1").bind(userId)
+    ]).catch(() => {
+    });
   await env.DB.batch([
     ...referralCleanup,
     env.DB.prepare("UPDATE admin_user_attribution SET end_reason=?2 WHERE user_id=?1" + guard).bind(userId, reason),
@@ -6750,8 +6991,10 @@ __name2(deleteAccountData, "deleteAccountData");
 __name22(deleteAccountData, "deleteAccountData");
 async function purgeExpiredAccounts(env, limit2) {
   const at = unixNow(), cutoff = at - EXPIRED_RETENTION_SECONDS;
-  const result = await env.DB.prepare(`SELECT id FROM users WHERE role='user' AND (expires_at<=?1 OR (status!='expired' AND expires_at<=?2) OR (status='expired' AND (expires_at IS NULL OR expires_at>?2))) ORDER BY expires_at,id LIMIT ?3`).bind(cutoff, at, limit2).all();
+  const result = await env.DB.prepare(`SELECT * FROM users WHERE role='user' AND (expires_at<=?1 OR (status!='expired' AND expires_at<=?2) OR (status='expired' AND (expires_at IS NULL OR expires_at>?2))) ORDER BY expires_at,id LIMIT ?3`).bind(cutoff, at, limit2).all();
   for (const user of result.results || []) {
+    if (await planTimeEnded(env, user))
+      continue;
     await retainExpiredViewer(env, user.id, at);
     const retained = await env.DB.prepare("SELECT expires_at FROM users WHERE id=?1").bind(user.id).first();
     if (retained?.expires_at !== null && retained?.expires_at <= cutoff)
@@ -6777,6 +7020,7 @@ async function requireUser(request, env, { panel = false } = {}) {
   const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?1 LIMIT 1").bind(session.user_id).first();
   if (!user)
     return { ok: false, response: json({ success: false, error: "Account not found." }, 401) };
+  user.email = await unseal(env, user.email);
   if (user.role === "admin") {
     const access = await env.DB.prepare("SELECT p.viewer_access,CASE WHEN o.user_id=p.user_id THEN 1 ELSE 0 END is_owner FROM admin_profiles p LEFT JOIN admin_owner o ON o.user_id=p.user_id WHERE p.user_id=?1").bind(user.id).first();
     user.viewer_access = Number(access?.viewer_access || 0);
@@ -6784,6 +7028,8 @@ async function requireUser(request, env, { panel = false } = {}) {
       return { ok: false, response: json({ success: false, error: "TV access is not enabled for this account. Ask the owner to enable Viewing access." }, 401) };
   }
   if (!(panel && user.role === "admin")) {
+    if (user.role !== "admin" && (user.status === "expired" || user.expires_at !== null && Number(user.expires_at) <= now22))
+      await planTimeEnded(env, user);
     if (user.expires_at !== null && Number(user.expires_at) <= now22) {
       if (user.role !== "admin")
         await retainExpiredViewer(env, user.id, now22);
@@ -6803,12 +7049,23 @@ async function createContentAccess(request, env) {
   const auth = await requireUser(request, env);
   if (!auth.ok)
     return auth.response;
+  // Update required: apps older than the set version get no supplied channels, but they still
+  // get the app settings, so they show the update notice. Strict: the old app signs the person out.
+  const policy = await appControls(env);
+  if (appIsOutdated(policy, request) && auth.user.role !== "admin") {
+    if (policy.update.mode === "strict")
+      return json({ success: false, code: "update_required", error: updateRequiredText(policy) }, 403);
+    return json({ success: true, content: { expires_at: Number(auth.session.expires_at), app_policy: { ...policy, announcements_supported: true }, sources: [], update_required: true } });
+  }
   const sources = managedSourceConfiguration(env);
-  if (!sources.ready) {
+  // With paid plans on: only plans that include supplied channels get them, and a customer with
+  // their own line gets that line instead of the shared ones.
+  const ownLine = subscriptionsEnabled(env) ? await subscriptionSources(env, auth.user) : null;
+  if (!ownLine && !sources.ready) {
     return json({ success: false, error: "The supplied Charming MediaLab playlist and Guide sources are not fully configured." }, 503);
   }
   const expiresAt = Number(auth.session.expires_at);
-  const contentSources = sources.configured.map((configured) => ({
+  const contentSources = ownLine || sources.configured.map((configured) => ({
     id: configured.id,
     playlist_url: configured.playlistUrl,
     epg_url: configured.epgUrl
@@ -6819,7 +7076,8 @@ async function createContentAccess(request, env) {
     success: true,
     content: {
       expires_at: expiresAt,
-      app_policy: { ...controls, update: announcement || { version_code: 0, message: "", url: "" }, announcements_supported: true },
+      // A required update (App controls) replaces the announcement-based notice until it is lifted.
+      app_policy: { ...controls, update: controls.update.required ? controls.update : announcement || { version_code: 0, message: "", url: "" }, announcements_supported: true },
       sources: contentSources,
       // Named pairs keep already-issued two-source APKs compatible while the
       // scalable array lets this and future APKs consume up to four slots.
@@ -7017,7 +7275,7 @@ function json(data, status = 200) {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Setup-Key",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Setup-Key, X-Charm-App-Version",
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS"
   } });
 }
@@ -7027,7 +7285,7 @@ __name22(json, "json");
 function corsResponse(body, status = 204) {
   return new Response(body, { status, headers: {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Setup-Key",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Setup-Key, X-Charm-App-Version",
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "Access-Control-Max-Age": "86400"
   } });
@@ -7119,6 +7377,79 @@ async function charmCommandWait(env, id, message) {
   await charmBeginAck(env, id, charmAIWait("", message, {}, true));
 }
 __name(charmCommandWait, "charmCommandWait");
+// ---- Paid plans: time ending, and Mr. Charm payment intake ----
+// Paid plans on: an account whose time ran out (or that was held as expired) moves to the free plan.
+async function planTimeEnded(env, user) {
+  if (!subscriptionsEnabled(env) || user.role !== "user")
+    return false;
+  await accountTimeEnded(env, user);
+  await env.DB.prepare("UPDATE users SET status='active' WHERE id=?1 AND role='user' AND status='expired'").bind(user.id).run();
+  user.expires_at = null;
+  if (user.status === "expired")
+    user.status = "active";
+  return true;
+}
+var PAY_SLASH = new Set([...CUSTOMER_COMMANDS, ...ADMIN_COMMANDS, ...OWNER_COMMANDS].map(([c]) => c).concat(["myplan", "cancelinvoice", "cancel"]));
+// Words after "Mr Charm" that mean a plan or payment command (words the bot already uses are left out).
+var PAY_WORDS = new Set(["pay", "renew", "plan", "myplan", "myinvoices", "invoices", "cancelinvoice", "discount", "redeem", "friends", "friendcode", "plans", "approve", "reject", "reopen", "orders", "lookup", "history", "adminhelp", "reverse", "setplan", "endplan", "unlimited", "remind", "money", "methods", "giftcode", "summary", "stopoffers", "startoffers"]);
+function payWordsCommand(env, said) {
+  if (!subscriptionsEnabled(env))
+    return null;
+  const words = String(said || "").trim().replace(/^\//, "").split(/\s+/);
+  let word = (words[0] || "").toLowerCase();
+  if (word === "my" && /^(plan|invoices)$/i.test(words[1] || ""))
+    words.shift(), word = "my" + words[0].toLowerCase();
+  if (word === "invoices")
+    word = "myinvoices";
+  if (!PAY_WORDS.has(word))
+    return null;
+  return "/" + word + (words.length > 1 ? " " + words.slice(1).join(" ") : "");
+}
+// A private message that belongs to paying: true, "help" (/help or /start) or false.
+async function payIngress(env, message) {
+  if (!message || message.from?.is_bot || message.sender_chat)
+    return false;
+  const text = String(message.text || "").trim(), privateChat = message.chat?.type === "private";
+  if (!privateChat)
+    return subscriptionsEnabled(env) && !!privateCommandName(text);
+  // Linking from the app works whether or not paid plans are on.
+  if (/^\/start(?:@\w+)?\s+link_[A-Za-z0-9]+$/i.test(text))
+    return true;
+  if (!subscriptionsEnabled(env) || isAddressed(text))
+    return false;
+  if (/^\/(?:help|start)(?:@\w+)?$/i.test(text))
+    return "help";
+  const start = text.match(/^\/start(?:@\w+)?\s+(\S+)$/i);
+  if (start)
+    return !!findReference(start[1].replace(/_/g, "-"));
+  const slash = text.match(/^\/([a-z]+)(?:@\w+)?(?:\s|$)/i);
+  if (slash)
+    return PAY_SLASH.has(slash[1].toLowerCase());
+  const from = String(message.from?.id || "");
+  const c = await q2(env, "SELECT state,updated_at FROM bot_conversations WHERE telegram_id=?1", from).first();
+  const waiting = !!c && ["pay_proof", "pay_reject", "pay_discount"].includes(c.state) && now2() - Number(c.updated_at) <= 3600;
+  const photo = message.photo?.length || /^image\//.test(message.document?.mime_type || "");
+  if (photo)
+    return waiting || !!findReference(message.caption || "") || !!await q2(env, "SELECT 1 FROM sub_orders o JOIN bot_members m ON m.account_id=o.user_id WHERE m.telegram_id=?1 AND o.status IN('open','submitted') LIMIT 1", from).first().catch(() => null);
+  if (!text)
+    return false;
+  return waiting || !!findReference(text);
+}
+// Plan and payment choices (typed menu choices arrive as callbacks) and "Mr Charm pay" style commands.
+async function charmPayRoute(env, id, u, m, text, cb, privateChat, s) {
+  if (!subscriptionsEnabled(env))
+    return false;
+  if (cb)
+    return /^(pay|buy|inv|chg|ref|plan|adm|dsc):/.test(String(cb.data || "")) && !!await paymentUpdate(env, id, u, m, "", cb, privateChat);
+  const command = payWordsCommand(env, addressedText(text));
+  if (!command)
+    return false;
+  if (!privateChat) {
+    await send(env, id, "For your privacy I only do that in a private chat with me. Open a private chat with me, press Start, then ask again.", activate2(s));
+    return true;
+  }
+  return !!await paymentUpdate(env, id, { ...u, message: { ...m, text: command } }, m, command, null, true);
+}
 async function charmAIIngress() {
   return false;
 }
@@ -7305,6 +7636,12 @@ async function charmPopupAdmin(request, env, auth, helpers) {
 }
 __name(charmPopupAdmin, "charmPopupAdmin");
 export {
+  appControls,
+  now2,
+  q2,
+  rows,
+  settings,
+  telegram,
   accountAdminHelpers,
   worker_default as default
 };

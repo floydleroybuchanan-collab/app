@@ -1,0 +1,22 @@
+# TEST SERVER ONLY. Separate Worker and separate database; customers never use it.
+# No Telegram bot token is set here on purpose: the copied data has real customers' Telegram IDs,
+# so the test server must not be able to message anyone.
+name = "charmiptv-account-api-staging"
+main = "dist/account-worker.js"
+no_bundle = true
+compatibility_date = "2026-09-04"
+workers_dev = true
+
+[vars]
+SUBSCRIPTIONS = "on"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "charmiptv-accounts-staging"
+database_id = "REPLACE_WITH_STAGING_DATABASE_ID"
+
+[triggers]
+crons = ["* * * * *"]
+
+[observability]
+enabled = true
