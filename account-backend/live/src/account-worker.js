@@ -6783,7 +6783,7 @@ var worker_default = {
         if (path === "/referrals" && request.method === "GET")
           return json({ success: true, referral: await planReferralSummary(env, auth.user) });
         if (path === "/referrals/invites" && request.method === "POST") {
-          const invitation = await createPlanReferral(env, auth.user);
+          const invitation = await createPlanReferral(env, auth.user, await request.json().catch(() => ({})));
           await audit(env, auth.user.id, auth.user.id, "referral_invite_created", null);
           return json({ success: true, invitation, referral: await planReferralSummary(env, auth.user) }, 201);
         }
@@ -7400,7 +7400,7 @@ async function planTimeEnded(env, user) {
 }
 var PAY_SLASH = new Set([...CUSTOMER_COMMANDS, ...ADMIN_COMMANDS, ...OWNER_COMMANDS].map(([c]) => c).concat(["myplan", "cancelinvoice", "cancel"]));
 // Words after "Mr Charm" that mean a plan or payment command (words the bot already uses are left out).
-var PAY_WORDS = new Set(["pay", "renew", "plan", "myplan", "myinvoices", "invoices", "cancelinvoice", "discount", "redeem", "friends", "friendcode", "plans", "approve", "reject", "reopen", "orders", "lookup", "history", "adminhelp", "reverse", "setplan", "endplan", "unlimited", "remind", "money", "methods", "giftcode", "summary", "stopoffers", "startoffers"]);
+var PAY_WORDS = new Set(["pay", "renew", "plan", "myplan", "myinvoices", "invoices", "cancelinvoice", "discount", "redeem", "friends", "friendcode", "buyinvite", "plans", "approve", "reject", "reopen", "orders", "lookup", "history", "adminhelp", "reverse", "setplan", "endplan", "unlimited", "remind", "money", "methods", "giftcode", "summary", "stopoffers", "startoffers"]);
 function payWordsCommand(env, said) {
   if (!subscriptionsEnabled(env))
     return null;

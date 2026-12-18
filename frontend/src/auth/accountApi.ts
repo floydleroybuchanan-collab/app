@@ -36,6 +36,12 @@ export type ReferralSummary = {
   mode?: "plan";
   reward_months?: number | null;
   friend_plan?: string | null;
+  /** Friends on FREE invites each use one of this account's devices. */
+  devices_shared?: number;
+  available_free?: number;
+  available_bought?: number;
+  /** Extra invites this customer can buy this billing cycle. */
+  extra_invites?: { per_cycle: number; used: number; remaining: number; packages: { id: string; months: number; price_cents: number; currency: string }[]; reason: string };
   generation_disabled_reason?: string;
   limit: number;
   active_limit: number;
@@ -172,8 +178,9 @@ export function getReferralSummary(token: string): Promise<AccountApiResult> {
   return accountRequest("/referrals", { method: "GET" }, token);
 }
 
-export function generateReferralInvite(token: string): Promise<AccountApiResult> {
-  return accountRequest("/referrals/invites", { method: "POST" }, token);
+/** kind: "free" (included with the plan) or "bought" (an extra invite); free first when not given. */
+export function generateReferralInvite(token: string, kind?: "free" | "bought"): Promise<AccountApiResult> {
+  return accountRequest("/referrals/invites", { method: "POST", ...(kind ? { body: JSON.stringify({ kind }) } : {}) }, token);
 }
 
 export function deleteReferralInviteHistory(token: string, invitationId: string): Promise<AccountApiResult> {
@@ -210,8 +217,10 @@ export function telegramLinkRequest(token: string, create: boolean): Promise<Acc
 export function listOrdersRequest(token: string): Promise<AccountApiResult> {
   return accountRequest("/orders", { method: "GET" }, token);
 }
-export function createOrderRequest(token: string, planId: string, methodId: string, discountCode?: string): Promise<AccountApiResult> {
-  return accountRequest("/orders", { method: "POST", body: JSON.stringify({ plan_id: planId, method_id: methodId, ...(discountCode ? { discount_code: discountCode } : {}) }) }, token);
+export function createOrderRequest(token: string, planId: string | null, methodId: string, discountCode?: string, packageId?: string): Promise<AccountApiResult> {
+  // An extra Family & Friend invite is bought by its package; a plan by its id (with an optional discount code).
+  const body = packageId ? { package_id: packageId, method_id: methodId } : { plan_id: planId, method_id: methodId, ...(discountCode ? { discount_code: discountCode } : {}) };
+  return accountRequest("/orders", { method: "POST", body: JSON.stringify(body) }, token);
 }
 export function markOrderPaidRequest(token: string, reference: string, txnId: string): Promise<AccountApiResult> {
   return accountRequest(`/orders/${encodeURIComponent(reference)}/paid`, { method: "POST", body: JSON.stringify({ txn_id: txnId.trim() }) }, token);

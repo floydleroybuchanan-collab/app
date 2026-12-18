@@ -38,7 +38,7 @@ import { sanitizeOrder, sanitizeOrdersPayload, type Order, type OrdersPayload } 
 /** Pay for a plan: one call shape for the screen. */
 export type PaymentAction =
   | { kind: "list" }
-  | { kind: "create"; planId: string; methodId: string; discountCode?: string }
+  | { kind: "create"; planId: string | null; methodId: string; discountCode?: string; packageId?: string }
   | { kind: "paid"; reference: string; txnId: string }
   | { kind: "method"; reference: string; methodId: string }
   | { kind: "cancel"; reference: string };
@@ -131,7 +131,7 @@ type AuthContextValue = {
   signIn: (username: string, password: string, rememberLogin?: boolean) => Promise<string | null>;
   register: (inviteCode: string, username: string, email: string, password: string, challengeToken?: string) => Promise<string | null>;
   loadReferrals: () => Promise<{ data: ReferralSummary | null; error: string | null }>;
-  createReferral: () => Promise<{ data: ReferralSummary | null; error: string | null }>;
+  createReferral: (kind?: "free" | "bought") => Promise<{ data: ReferralSummary | null; error: string | null }>;
   deleteReferral: (invitationId: string) => Promise<{ data: ReferralSummary | null; error: string | null }>;
   cancelAccount: (password: string) => Promise<string | null>;
   signOut: () => Promise<void>;
@@ -421,7 +421,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const token = tokenRef.current;
     if (!token) return { payload: null, order: null, error: "Please sign in again." };
     const result = action.kind === "list" ? await listOrdersRequest(token)
-      : action.kind === "create" ? await createOrderRequest(token, action.planId, action.methodId, action.discountCode)
+      : action.kind === "create" ? await createOrderRequest(token, action.planId, action.methodId, action.discountCode, action.packageId)
       : action.kind === "paid" ? await markOrderPaidRequest(token, action.reference, action.txnId)
       : action.kind === "method" ? await changeOrderMethodRequest(token, action.reference, action.methodId)
       : await cancelOrderRequest(token, action.reference);
@@ -449,11 +449,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (token) await loadEntitlements(token);
   }, [loadEntitlements]);
 
-  const referralRequest = useCallback(async (action: "load" | "create" | "delete", invitationId?: string) => {
+  const referralRequest = useCallback(async (action: "load" | "create" | "delete", invitationId?: string, kind?: "free" | "bought") => {
     const token = tokenRef.current;
     if (!token) return { data: null, error: "Please sign in again." };
     const result = action === "create"
-      ? await generateReferralInvite(token)
+      ? await generateReferralInvite(token, kind)
       : action === "delete" && invitationId
         ? await deleteReferralInviteHistory(token, invitationId)
         : await getReferralSummary(token);
@@ -491,7 +491,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     signIn,
     register,
     loadReferrals: () => referralRequest("load"),
-    createReferral: () => referralRequest("create"),
+    createReferral: (kind) => referralRequest("create", undefined, kind),
     deleteReferral: (invitationId) => referralRequest("delete", invitationId),
     cancelAccount,
     signOut,

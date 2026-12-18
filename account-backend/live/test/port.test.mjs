@@ -246,3 +246,21 @@ test("admin panel: serves every live page plus Plans and Payments, and can point
   assert.match(staged.headers.get("Content-Security-Policy"), /connect-src 'self' https:\/\/charmiptv-account-api-staging/);
   assert.match(staged.headers.get("Content-Security-Policy"), /img-src 'self' blob:/);
 });
+
+test("Mr. Charm (live bot): buying an extra Family & Friend invite with typed choices", async () => {
+  const f = await fixture();
+  const m = await payMethod(f);
+  const c = await invited(f, "host");
+  await buy(f, c, "tier4", m);
+  f.db.prepare("INSERT INTO bot_members(telegram_id,name,username,status,updated_at,account_id,dm_started) VALUES('5151','Host','host','member',?,?,1)").run(NOW(), c.id);
+  const choices = () => JSON.parse(f.db.prepare("SELECT value FROM bot_runtime WHERE key='talk:5151'").get().value).choices;
+  await f.dm(5151, { text: "/buyinvite" });
+  const pkg = choices().find((x) => x.data === "buy:x:t4-12m");
+  assert.ok(pkg, JSON.stringify(choices()));
+  await f.dm(5151, { text: "Mr Charm " + pkg.label });
+  const way = choices().find((x) => x.data.startsWith("buy:y:t4-12m:"));
+  assert.ok(way, JSON.stringify(choices()));
+  await f.dm(5151, { text: "Mr Charm " + way.label });
+  const order = f.db.prepare("SELECT kind,package_id,amount_cents,months FROM sub_orders WHERE user_id=? AND kind='invite'").get(c.id);
+  assert.deepEqual({ ...order }, { kind: "invite", package_id: "t4-12m", amount_cents: 4000, months: 12 });
+});

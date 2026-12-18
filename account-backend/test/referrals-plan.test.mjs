@@ -33,7 +33,7 @@ test("12-month plans earn 1 invite (7 months for the friend); lower tiers earn n
   assert.equal(s.mode, "plan"); assert.equal(s.available, 0); assert.match(s.generation_disabled_reason, /12-month and 2-year plans/);
   await buy(f, c, "tier4");
   s = await summary(f, c);
-  assert.equal(s.available, 1); assert.equal(s.reward_months, 7); assert.equal(s.friend_plan, "Couch & Chill");
+  assert.equal(s.available, 1); assert.equal(s.reward_months, 7); assert.equal(s.friend_plan, "Netflix & Chill");
 
   const made = await f.request("/referrals/invites", { method: "POST", token: c.token });
   assert.equal(made.status, 201); assert.match(made.body.invitation.invite_code, /^FRIEND-[A-Z0-9]{5}-[A-Z0-9]{5}$/);

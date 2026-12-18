@@ -131,7 +131,7 @@ test("Home plan badge, invoice-expiring popup, faster checks while a payment is 
 test("trial popups on day 3 and the last day; the owner's message and discount offer show in reminder popups", async () => {
   const t = 1_800_000_000;
   const trial = (left) => ent.sanitizeEntitlements({ enabled: true, status: "trial", paid_until: t + left, features: ["vod"], checked_at: t,
-    reminder_offer: { plan_note: "Thanks!", trial_note: "Loving it?", discount: { code: "STAY15", percent: 15, plans: ["Couch & Chill"], ends_at: t + 5 * 86400 } } });
+    reminder_offer: { plan_note: "Thanks!", trial_note: "Loving it?", discount: { code: "STAY15", percent: 15, plans: ["Netflix & Chill"], ends_at: t + 5 * 86400 } } });
   assert.equal(ent.renewalStage(trial(5 * 86400), t), null, "day 2");
   assert.equal(ent.renewalStage(trial(4 * 86400 - 60), t), "t3", "day 3");
   assert.equal(ent.renewalStage(trial(3600), t), "1d", "last day");

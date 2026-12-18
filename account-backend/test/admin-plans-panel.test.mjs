@@ -58,6 +58,7 @@ const RESPONSES = {
   "/admin/subscription-tasks": { success: true, tasks: [{ id: "t1", user_id: "u1", username: "jake", action: "create", plan_id: "tier1", until_at: 1900000000, note: "Free trial", created_at: 1800000000 }] },
   "/admin/subscriptions": { success: true, subscriptions: [{ id: "u1", username: "jake", email: "j@x.test", status: "trial", plan_id: "tier1", plan_name: "Just Friends", paid_until: 1900000000, max_sessions: 1, active_lines: 0, on_telegram: false, last_reminder: { sent_at: 1800000000, delivered: false } }] },
   "/admin/subscription-plans": { success: true, plans: PLANS, features: [] },
+  "/admin/subscription-invite-packages": { success: true, packages: [{ id: "t4-6m", plan_id: "tier4", plan_name: "Netflix & Chill", months: 6, price_cents: 1500, currency: "USD", active: true }] },
   "/admin/subscription-codes": { success: true, codes: [{ code_hash: "a".repeat(64), hint: "ABCD", plan_id: "tier1", months: 3, status: "unused", note: "x", created_at: 1800000000 }] },
   "/admin/subscription-money": { success: true, since: 1790000000, rows: [{ month: "2026-12", method: "Skrill", currency: "USD", status: "paid", count: 2, cents: 7700 }, { month: "2026-12", method: "Revolut", currency: "USD", status: "refunded", count: 1, cents: 2100 }] },
   "/admin/subscriptions/u1/remind": { success: true, delivered: false },

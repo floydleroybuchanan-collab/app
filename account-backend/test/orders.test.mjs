@@ -220,7 +220,7 @@ test("each invoice has a private download link in five formats that turns into a
 test("the pixel font covers every printable character and odd text never breaks a file", async () => {
   const docs = await import("../invoice-docs.js");
   for (let c = 32; c < 127; c++) { const g = docs.glyph(String.fromCharCode(c)); assert.ok(g.length === 7 || g.length === 9); assert.ok(g.every((row) => /^[.#]{5}$/.test(row)), String.fromCharCode(c)); }
-  const model = docs.invoiceModel({ reference: "CM-AAAA-BBBBBB", plan_name: "Couch & Chill “Café” 🎬", months: 12, amount_cents: 7000, currency: "USD", method_name: "Revolut <b>",
+  const model = docs.invoiceModel({ reference: "CM-AAAA-BBBBBB", plan_name: "Netflix & Chill “Café” 🎬", months: 12, amount_cents: 7000, currency: "USD", method_name: "Revolut <b>",
     method_details: "x".repeat(300), method_instructions: "(brackets) \\ back", status: "open", created_at: 1, expires_at: 2, txn_id: null }, { username: "<script>" });
   assert.equal(docs.ascii("Café “ok” 🎬"), "Cafe \"ok\" ??");
   assert.doesNotMatch(docs.renderHtml(model), /<script>|<b>/); assert.doesNotMatch(docs.renderSvg(model), /<script>|<b>/);

@@ -120,9 +120,9 @@ test("plans and paid time: device limit follows the plan, payments count once, o
   const result = await completePayment(f.env, pay);
   assert.equal(result.plan_id, "tier4"); assert.equal(result.paid_until, addMonths(NOW(), 12));
   assert.deepEqual(await completePayment(f.env, pay), { duplicate: true });
-  assert.equal(f.db.prepare("SELECT max_sessions FROM users WHERE id=?").get(id).max_sessions, 3);
+  assert.equal(f.db.prepare("SELECT max_sessions FROM users WHERE id=?").get(id).max_sessions, 4);
   const plans = await f.request("/admin/subscription-plans", { token: f.ownerToken });
-  assert.equal(plans.body.plans.find((p) => p.id === "tier4").name, "Couch & Chill");
+  assert.equal(plans.body.plans.find((p) => p.id === "tier4").name, "Netflix & Chill");
   const edit = await f.request("/admin/subscription-plans/tier1", { method: "PUT", token: f.ownerToken, body: { price_cents: 1999, features: ["supplied_channels"] } });
   assert.equal(edit.status, 200); assert.equal(edit.body.plan.price_cents, 1999);
   assert.equal((await f.request("/admin/subscription-plans/tier1", { method: "PUT", token: f.ownerToken, body: { features: ["free_money"] } })).status, 400);

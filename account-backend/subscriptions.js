@@ -62,6 +62,8 @@ function parsePlan(row) {
     price_cents: Number(row.price_cents), currency: row.currency, connections: Number(row.connections),
     profiles: Number(row.profiles), features, public: Number(row.public) === 1, active: Number(row.active) === 1,
     referral_invites: Number(row.referral_invites || 0), referral_months: Number(row.referral_months || 0),
+    // Extra Family & Friend invites a customer on this plan may buy per billing cycle.
+    extra_invites: Number(row.extra_invites || 0),
   };
 }
 export async function getPlan(env, id) { return parsePlan(await first(env, "SELECT * FROM sub_plans WHERE id=?1", [id])); }
@@ -145,15 +147,84 @@ async function trimSessions(env, userId, limit, at) {
   for (const session of active.slice(Math.max(1, limit))) await run(env, "UPDATE sessions SET revoked=1 WHERE id=?1", [session.id]);
 }
 
+/**
+ * Devices at once: the plan's number, less one for each friend using a FREE
+ * Family & Friend invite from this account (bought invites use none). A friend
+ * whose plan comes from an invite watches on one device.
+ */
 async function applyConnections(env, userId, plan, at) {
-  await run(env, "UPDATE users SET max_sessions=?1 WHERE id=?2 AND role='user'", [plan.connections, userId]);
-  await trimSessions(env, userId, plan.connections, at);
+  const account = await first(env, "SELECT via_referral FROM sub_accounts WHERE user_id=?1", [userId]);
+  let limit = plan.connections;
+  if (account?.via_referral) limit = 1;
+  else if (plan.id !== "free") {
+    const shared = await first(env, `SELECT COUNT(*) AS n FROM sub_referrals r JOIN sub_accounts f ON f.user_id=r.redeemed_by AND f.via_referral=r.id
+      WHERE r.owner_user_id=?1 AND r.kind='free' AND r.status='active'`, [userId]);
+    limit = Math.max(1, plan.connections - Number(shared?.n || 0));
+  }
+  await run(env, "UPDATE users SET max_sessions=?1 WHERE id=?2 AND role='user'", [limit, userId]);
+  await trimSessions(env, userId, limit, at);
+}
+
+/** Re-applies an account's device limit (after one of its friends joined or left). */
+export async function refreshConnections(env, userId) {
+  const account = await first(env, "SELECT plan_id,status FROM sub_accounts WHERE user_id=?1", [userId]);
+  if (!account || account.status === "legacy") return;
+  const plan = await getPlan(env, account.plan_id);
+  if (plan) await applyConnections(env, userId, plan, now());
+}
+
+/**
+ * A friend's plan stops coming from an invite (they bought their own, their
+ * invited plan ended, the owner changed it). The invite is marked ended and a
+ * free invite's device goes back to the inviter.
+ */
+async function detachInvite(env, userId, reason) {
+  const account = await first(env, "SELECT via_referral FROM sub_accounts WHERE user_id=?1", [userId]);
+  if (!account?.via_referral) return null;
+  const referral = await first(env, "SELECT id,owner_user_id,kind FROM sub_referrals WHERE id=?1", [account.via_referral]);
+  await run(env, "UPDATE sub_accounts SET via_referral=NULL WHERE user_id=?1", [userId]);
+  if (referral) {
+    await run(env, "UPDATE sub_referrals SET status='ended',ended_at=?2,end_reason=?3 WHERE id=?1 AND status='active'", [referral.id, now(), String(reason).slice(0, 60)]);
+    if (referral.kind === "free") await refreshConnections(env, referral.owner_user_id);
+  }
+  return referral;
+}
+
+/** The inviter still keeps an active plan at the friend's tier or higher (unlimited members always do). */
+function inviterKeeps(owner, tier, at) {
+  if (!owner) return false;
+  if (owner.status === "legacy") return true;
+  return owner.status === "active" && (owner.paid_until === null || Number(owner.paid_until) > at) && Number(owner.tier) >= Number(tier);
+}
+const INVITER = "SELECT s.status,s.paid_until,p.tier FROM sub_accounts s JOIN sub_plans p ON p.id=s.plan_id WHERE s.user_id=?1";
+
+/**
+ * Invited accounts (free and bought invites) follow the inviter: when the
+ * inviter's plan ends or drops below the friend's tier, the friends go to the
+ * free plan, and unused invites above the inviter's tier can no longer be used.
+ */
+export async function enforceInvitees(env, ownerId) {
+  if (!subscriptionsEnabled(env)) return 0;
+  const at = now();
+  const owner = await first(env, INVITER, [ownerId]);
+  const friends = await rows(env, `SELECT r.redeemed_by,p.tier FROM sub_referrals r JOIN sub_plans p ON p.id=r.plan_id
+    JOIN sub_accounts f ON f.user_id=r.redeemed_by AND f.via_referral=r.id WHERE r.owner_user_id=?1 AND r.status='active'`, [ownerId]);
+  let ended = 0;
+  for (const friend of friends) if (!inviterKeeps(owner, friend.tier, at)) { await endPlan(env, friend.redeemed_by, "inviter_plan_ended"); ended++; }
+  if (owner?.status !== "legacy") {
+    const tier = owner && owner.status === "active" && (owner.paid_until === null || Number(owner.paid_until) > at) ? Number(owner.tier) : 0;
+    await run(env, `UPDATE sub_referrals SET status='expired',invite_code=NULL WHERE owner_user_id=?1 AND status IN('available','unused')
+      AND plan_id IN (SELECT id FROM sub_plans WHERE tier>?2)`, [ownerId, tier]);
+  }
+  return ended;
 }
 
 /** Ends paid or trial time: back to the free tier, lines switched off. */
 export async function endPlan(env, userId, reason, actor = "system") {
   const at = now();
   const free = await getPlan(env, "free");
+  // A friend's invited plan ending also ends the invite (a free invite's device goes back).
+  await detachInvite(env, userId, reason);
   await run(env, "UPDATE sub_accounts SET plan_id='free',status='free',paid_until=NULL,updated_at=?2 WHERE user_id=?1", [userId, at]);
   await applyConnections(env, userId, free, at);
   const lines = await rows(env, "SELECT id FROM sub_lines WHERE user_id=?1 AND status='active'", [userId]);
@@ -162,6 +233,8 @@ export async function endPlan(env, userId, reason, actor = "system") {
     await lineTask(env, userId, "disable", null, null, `Line ${line.id} (${reason})`);
   }
   await event(env, userId, actor, "plan_ended", { reason });
+  // Friends this account invited follow it to the free plan.
+  await enforceInvitees(env, userId);
 }
 
 /** Moves due trials and paid plans back to the free tier. Run by the scheduler. */
@@ -170,7 +243,13 @@ export async function sweepSubscriptions(env, limit = 200) {
   const due = await rows(env, `SELECT user_id,status FROM sub_accounts
     WHERE status IN('trial','active') AND paid_until IS NOT NULL AND paid_until<=?1 LIMIT ?2`, [now(), limit]);
   for (const row of due) await endPlan(env, row.user_id, row.status === "trial" ? "trial_ended" : "expired");
-  return due.length;
+  // Invited friends whose inviter no longer keeps a plan at their tier or higher.
+  const lapsed = await rows(env, `SELECT r.redeemed_by FROM sub_referrals r JOIN sub_plans rp ON rp.id=r.plan_id
+    JOIN sub_accounts f ON f.user_id=r.redeemed_by AND f.via_referral=r.id
+    LEFT JOIN sub_accounts o ON o.user_id=r.owner_user_id LEFT JOIN sub_plans op ON op.id=o.plan_id
+    WHERE r.status='active' AND NOT (COALESCE(o.status,'')='legacy' OR (o.status='active' AND (o.paid_until IS NULL OR o.paid_until>?1) AND op.tier>=rp.tier)) LIMIT ?2`, [now(), limit]);
+  for (const row of lapsed) await endPlan(env, row.redeemed_by, "inviter_plan_ended");
+  return due.length + lapsed.length;
 }
 
 async function lineTask(env, userId, action, planId, untilAt, note) {
@@ -192,7 +271,13 @@ export async function applyTime(env, userId, planId, months, actor, reason) {
   if (!user) fail("Account not found.", 404);
   // Admins keep full access; plan time would turn them into customers whose plan ends.
   if (user.role === "admin") fail("Admin accounts already have full access.", 409, "admin_account");
-  const account = await ensureAccount(env, user, at);
+  let account = await ensureAccount(env, user, at);
+  // A friend on an invited plan who gets a plan of their own: it is theirs from now on, no longer
+  // tied to the inviter. The invited time is not carried over (it belonged to the inviter's invite).
+  if (account.via_referral) {
+    await detachInvite(env, userId, "own_plan");
+    account = { ...account, via_referral: null, paid_until: null, status: "free" };
+  }
   // Paying during a trial or a plan adds the time after it ends, so nothing already given is lost.
   const base = ["active", "legacy", "trial"].includes(account.status) && account.paid_until && Number(account.paid_until) > at ? Number(account.paid_until) : at;
   const until = addMonths(base, span);
@@ -204,6 +289,8 @@ export async function applyTime(env, userId, planId, months, actor, reason) {
     await lineTask(env, userId, line ? "extend" : "create", plan.id, until, reason);
   }
   await event(env, userId, actor, "time_added", { plan: plan.id, months: span, until, reason });
+  // A move to a lower plan: friends invited at a higher tier go to the free plan.
+  await enforceInvitees(env, userId);
   return { plan_id: plan.id, paid_until: until };
 }
 
@@ -231,6 +318,7 @@ export async function removeTime(env, userId, months, actor, reason) {
 export async function makeUnlimited(env, userId, actor) {
   if (!subscriptionsEnabled(env)) return;
   const at = now();
+  await detachInvite(env, userId, "made_unlimited");
   await run(env, `INSERT INTO sub_accounts(user_id,plan_id,status,started_at,paid_until,updated_at) VALUES(?1,'legacy','legacy',?2,NULL,?2)
     ON CONFLICT(user_id) DO UPDATE SET plan_id='legacy',status='legacy',paid_until=NULL,updated_at=excluded.updated_at`, [userId, at]);
   // Their device limit stays what the owner set (Users → Manage).
@@ -238,7 +326,7 @@ export async function makeUnlimited(env, userId, actor) {
 }
 
 /** Put an account on a paid plan until an exact date (no payment recorded). */
-export async function setPlanUntil(env, userId, planId, until, actor, note) {
+export async function setPlanUntil(env, userId, planId, until, actor, note, { viaReferral = null } = {}) {
   const at = now();
   const plan = await getPlan(env, planId);
   if (!plan || !plan.active || ["free", "legacy"].includes(plan.id)) fail("Choose a paid plan (to move someone to free, use End plan).", 400);
@@ -246,8 +334,11 @@ export async function setPlanUntil(env, userId, planId, until, actor, note) {
   const user = await first(env, "SELECT * FROM users WHERE id=?1 AND role='user'", [userId]);
   if (!user) fail("Account not found.", 404);
   const account = await ensureAccount(env, user, at);
-  await run(env, "UPDATE sub_accounts SET plan_id=?2,status='active',started_at=COALESCE(started_at,?3),paid_until=?4,updated_at=?3 WHERE user_id=?1", [userId, plan.id, at, until]);
+  // The owner setting a plan makes it the account's own; a friend invite sets the invite it comes from.
+  if (account.via_referral && account.via_referral !== viaReferral) await detachInvite(env, userId, "plan_set_by_owner");
+  await run(env, "UPDATE sub_accounts SET plan_id=?2,status='active',started_at=COALESCE(started_at,?3),paid_until=?4,updated_at=?3,via_referral=?5 WHERE user_id=?1", [userId, plan.id, at, until, viaReferral]);
   await applyConnections(env, userId, plan, at);
+  if (!viaReferral) await enforceInvitees(env, userId);
   if (plan.features.includes("supplied_channels") && !await first(env, "SELECT id FROM sub_lines WHERE user_id=?1 AND role='customer' AND status='active' LIMIT 1", [userId]))
     await lineTask(env, userId, "create", plan.id, until, note || "Plan set by owner");
   await event(env, userId, actor, "plan_changed", { from: account.plan_id, plan: plan.id, until, note: String(note || "").slice(0, 200) });
@@ -263,6 +354,14 @@ export async function entitlements(env, user) {
     await endPlan(env, user.id, account.status === "trial" ? "trial_ended" : "expired");
     account = await first(env, "SELECT * FROM sub_accounts WHERE user_id=?1", [user.id]);
   }
+  // An invited plan lasts only while the inviter keeps a plan at the same tier or higher.
+  if (account.via_referral) {
+    const ref = await first(env, "SELECT r.owner_user_id,p.tier FROM sub_referrals r JOIN sub_plans p ON p.id=r.plan_id WHERE r.id=?1", [account.via_referral]);
+    if (!ref || !inviterKeeps(await first(env, INVITER, [ref.owner_user_id]), ref.tier, at)) {
+      await endPlan(env, user.id, "inviter_plan_ended");
+      account = await first(env, "SELECT * FROM sub_accounts WHERE user_id=?1", [user.id]);
+    }
+  }
   const plan = (await getPlan(env, account.plan_id)) || (await getPlan(env, "free"));
   const trialPlan = await getPlan(env, trialPlanId(env));
   return {
@@ -273,6 +372,8 @@ export async function entitlements(env, user) {
     connections: plan.connections,
     profiles: plan.profiles,
     features: plan.features,
+    // The plan comes from a Family & Friend invite (it follows the inviter's plan; buying one makes it their own).
+    via_invite: !!account.via_referral,
     trial: {
       available: account.status === "free" && !account.trial_used_at && !!trialPlan,
       days: trialDays(env),
@@ -486,23 +587,37 @@ export async function openSignup(request, env, helpers) {
 
 /* ---------------- Owner tools ---------------- */
 
-const PLAN_FIELDS = ["name", "months", "price_cents", "currency", "connections", "profiles", "features", "public", "active", "referral_invites", "referral_months"];
+const PLAN_FIELDS = ["name", "months", "price_cents", "currency", "connections", "profiles", "features", "public", "active", "referral_invites", "referral_months", "extra_invites"];
 
 function checkPlanEdit(body, existing) {
   for (const key of Object.keys(body)) if (!PLAN_FIELDS.includes(key)) fail(`Unsupported field: ${key}`);
   const next = { ...existing, ...body };
   const name = String(next.name || "").trim();
   if (!name || name.length > 40) fail("Plan names need 1–40 characters.");
-  const ints = { months: [0, 60], price_cents: [0, 10_000_000], connections: [1, 10], profiles: [1, 5], referral_invites: [0, 10], referral_months: [0, 60] };
+  const ints = { months: [0, 60], price_cents: [0, 10_000_000], connections: [1, 10], profiles: [1, 8], referral_invites: [0, 10], referral_months: [0, 60], extra_invites: [0, 10] };
   for (const [key, [min, max]] of Object.entries(ints)) if (!Number.isInteger(next[key]) || next[key] < min || next[key] > max) fail(`${key} must be ${min}–${max}.`);
   if (!/^[A-Z]{3}$/.test(String(next.currency))) fail("Currency must be a 3-letter code such as USD.");
   if (!Array.isArray(next.features) || next.features.some((f) => !FEATURES.includes(f))) fail(`Features must be from: ${FEATURES.join(", ")}.`);
   if (existing.id === "free" && (next.months !== 0 || next.price_cents !== 0)) fail("The free tier has no price or length.");
   if (["free", "legacy"].includes(existing.id) && next.referral_invites) fail("Only paid plans can earn Family & Friend invites.");
   if (next.referral_invites && !next.referral_months) fail("Set how many months each Family & Friend invite gives.");
+  if (["free", "legacy"].includes(existing.id) && next.extra_invites) fail("Only paid plans can sell extra invites.");
   return { name, months: next.months, price_cents: next.price_cents, currency: next.currency, connections: next.connections, profiles: next.profiles,
     features: Array.from(new Set(next.features)), public: next.public ? 1 : 0, active: next.active ? 1 : 0,
-    referral_invites: next.referral_invites, referral_months: next.referral_months };
+    referral_invites: next.referral_invites, referral_months: next.referral_months, extra_invites: next.extra_invites };
+}
+
+function packageOut(row) {
+  return row ? { id: row.id, plan_id: row.plan_id, plan_name: row.plan_name || undefined, months: Number(row.months), price_cents: Number(row.price_cents), currency: row.currency, active: Number(row.active) === 1 } : null;
+}
+function checkPackage(body, existing) {
+  for (const key of Object.keys(body)) if (!["plan_id", "months", "price_cents", "currency", "active"].includes(key)) fail(`Unsupported field: ${key}`);
+  const next = { plan_id: existing?.plan_id, currency: "USD", active: true, ...existing, ...body };
+  if (existing && body.plan_id !== undefined && body.plan_id !== existing.plan_id) fail("A package stays on its plan; add a new one instead.");
+  if (!Number.isInteger(next.months) || next.months < 1 || next.months > 60) fail("Months must be 1–60.");
+  if (!Number.isInteger(next.price_cents) || next.price_cents < 0 || next.price_cents > 10_000_000) fail("Price must be 0–100,000.00.");
+  if (!/^[A-Z]{3}$/.test(String(next.currency))) fail("Currency must be a 3-letter code such as USD.");
+  return { plan_id: String(next.plan_id || ""), months: next.months, price_cents: next.price_cents, currency: next.currency, active: next.active ? 1 : 0 };
 }
 
 /** Gift codes for a plan (shown once; only hashes are stored). Used by the panel and Mr. Charm. */
@@ -775,6 +890,26 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
     return json({ success: true, users: await rows(env, `SELECT u.id,u.username,u.email,s.status,s.plan_id,s.paid_until FROM users u LEFT JOIN sub_accounts s ON s.user_id=u.id
       WHERE u.role='user' AND (lower(u.username) LIKE ?1 ESCAPE '\\' OR lower(u.email) LIKE ?1 ESCAPE '\\' OR (?2 IS NOT NULL AND u.email_hash=?2)) ORDER BY u.username LIMIT 20`, [pattern, await blind(env, normalEmail(q))]) });
   }
+  // Extra Family & Friend invite packages (what each costs and how many months the friend gets).
+  if (path === "/admin/subscription-invite-packages" && method === "GET")
+    return json({ success: true, packages: (await rows(env, "SELECT k.*,p.name AS plan_name FROM sub_invite_packages k LEFT JOIN sub_plans p ON p.id=k.plan_id ORDER BY p.tier,k.months")).map(packageOut) });
+  if (path === "/admin/subscription-invite-packages" && method === "POST") {
+    const next = checkPackage(await safeJson(request), null);
+    if (!await getPlan(env, next.plan_id)) fail("Pick a plan for this package.");
+    const id = "pkg" + Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, "0")).join("");
+    await run(env, "INSERT INTO sub_invite_packages(id,plan_id,months,price_cents,currency,active,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7)", [id, next.plan_id, next.months, next.price_cents, next.currency, next.active, at]);
+    await done("invite_package_added", null, { id, ...next });
+    return json({ success: true, package: packageOut(await first(env, "SELECT * FROM sub_invite_packages WHERE id=?1", [id])) }, 201);
+  }
+  const pkgMatch = path.match(/^\/admin\/subscription-invite-packages\/([a-z0-9_-]{1,32})$/);
+  if (pkgMatch && method === "PUT") {
+    const existing = await first(env, "SELECT * FROM sub_invite_packages WHERE id=?1", [pkgMatch[1]]);
+    if (!existing) fail("Package not found.", 404);
+    const next = checkPackage(await safeJson(request), packageOut(existing));
+    await run(env, "UPDATE sub_invite_packages SET months=?2,price_cents=?3,currency=?4,active=?5,updated_at=?6 WHERE id=?1", [existing.id, next.months, next.price_cents, next.currency, next.active, at]);
+    await done("invite_package_updated", null, { id: existing.id, ...next });
+    return json({ success: true, package: packageOut(await first(env, "SELECT * FROM sub_invite_packages WHERE id=?1", [existing.id])) });
+  }
   if (path === "/admin/subscription-plans" && method === "GET")
     return json({ success: true, enabled: subscriptionsEnabled(env), features: FEATURES, plans: (await rows(env, "SELECT * FROM sub_plans ORDER BY tier")).map(parsePlan) });
   let match = path.match(/^\/admin\/subscription-plans\/([a-z0-9_-]{1,32})$/);
@@ -782,8 +917,8 @@ export async function subscriptionsAdmin(request, env, auth, helpers) {
     const existing = await getPlan(env, match[1]);
     if (!existing) fail("Plan not found.", 404);
     const next = checkPlanEdit(await safeJson(request), existing);
-    await run(env, `UPDATE sub_plans SET name=?2,months=?3,price_cents=?4,currency=?5,connections=?6,profiles=?7,features=?8,public=?9,active=?10,updated_at=?11,referral_invites=?12,referral_months=?13 WHERE id=?1`,
-      [existing.id, next.name, next.months, next.price_cents, next.currency, next.connections, next.profiles, JSON.stringify(next.features), next.public, next.active, at, next.referral_invites, next.referral_months]);
+    await run(env, `UPDATE sub_plans SET name=?2,months=?3,price_cents=?4,currency=?5,connections=?6,profiles=?7,features=?8,public=?9,active=?10,updated_at=?11,referral_invites=?12,referral_months=?13,extra_invites=?14 WHERE id=?1`,
+      [existing.id, next.name, next.months, next.price_cents, next.currency, next.connections, next.profiles, JSON.stringify(next.features), next.public, next.active, at, next.referral_invites, next.referral_months, next.extra_invites]);
     await done("subscription_plan_updated", null, { plan: existing.id });
     return json({ success: true, plan: await getPlan(env, existing.id) });
   }

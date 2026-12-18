@@ -67,7 +67,7 @@ test("the panel lists who is ending soon, reminds by hand once an hour, and can 
   const changed = await f.request(`/admin/subscriptions/${c.id}/change`, { method: "POST", token: f.ownerToken, body: { plan_id: "tier5", paid_until: later, note: "Upgrade" } });
   assert.equal(changed.status, 200);
   const ent = (await f.request("/me/entitlements", { token: c.token })).body.entitlements;
-  assert.equal(ent.plan.id, "tier5"); assert.equal(ent.paid_until, later); assert.equal(ent.connections, 4);
+  assert.equal(ent.plan.id, "tier5"); assert.equal(ent.paid_until, later); assert.equal(ent.connections, 6);
   assert.equal((await f.request(`/admin/subscriptions/${c.id}/change`, { method: "POST", token: f.ownerToken, body: { paid_until: NOW() - 5 } })).status, 400);
   assert.equal((await f.request(`/admin/subscriptions/${c.id}/change`, { method: "POST", token: f.ownerToken, body: { plan_id: "free" } })).status, 400);
 });
@@ -278,7 +278,7 @@ test("trials are reminded on day 3 and the last day; the owner's message and dis
   assert.equal(await sendRenewalReminders(f.env), 1, "day 3: ending soon");
   const day3 = f.sent.filter((s) => s.body.chat_id === "777").at(-1);
   assert.match(day3.body.text, /free trial ends in 4 days/); assert.match(day3.body.text, /Loving it\? Keep going!/);
-  assert.match(day3.body.text, /code STAY15 for 15% off Couch & Chill, We're Dating Now/);
+  assert.match(day3.body.text, /code STAY15 for 15% off Netflix & Chill, We're Dating Now/);
   assert.equal(day3.body.reply_markup.inline_keyboard[0][0].callback_data, "dsc:STAY15");
   assert.equal(await sendRenewalReminders(f.env), 0, "once");
   setUntil(f, c.id, "trial", NOW() + 3600);
@@ -286,7 +286,7 @@ test("trials are reminded on day 3 and the last day; the owner's message and dis
   assert.match(f.sent.filter((s) => s.body.chat_id === "777").at(-1).body.text, /What you can do next:[\s\S]*free plan/);
   // The app gets the same offer.
   const ent = (await f.request("/me/entitlements", { token: c.token })).body.entitlements;
-  assert.equal(ent.reminder_offer.trial_note, "Loving it? Keep going!"); assert.deepEqual(ent.reminder_offer.discount.plans, ["Couch & Chill", "We're Dating Now"]);
+  assert.equal(ent.reminder_offer.trial_note, "Loving it? Keep going!"); assert.deepEqual(ent.reminder_offer.discount.plans, ["Netflix & Chill", "We're Dating Now"]);
   // Pressing the discount button in Mr. Charm puts the code on the invoice.
   const { handleUpdate } = await import("../bot-telegram.js");
   const { q } = await import("../bot-store.js");

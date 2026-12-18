@@ -346,12 +346,12 @@ function SettingsScreenContent() {
     return () => { cancelled = true; };
   }, [loadReferrals, section]);
 
-  const generateInvite = useCallback(async () => {
+  const generateInvite = useCallback(async (kind?: "free" | "bought") => {
     if (referralBusy) return;
     setReferralBusy(true);
     setReferralStatus(null);
     try {
-      const result = await createReferral();
+      const result = await createReferral(kind);
       if (result.data) {
         setReferral(result.data);
         const newest = result.data.invitations.find((item) => item.status === "unused");
@@ -1315,6 +1315,7 @@ function SettingsScreenContent() {
                 {entitlements.enabled ? (
                   <>
                     <InfoRow label="Plan" value={entitlements.plan?.name || "Free"} />
+                    {entitlements.via_invite ? <Text style={styles.help}>Your plan comes from a Family & Friend invite. It lasts while the person who invited you keeps their plan at the same tier or higher. Buy a plan of your own any time to keep watching no matter what.</Text> : null}
                     <Action label="Plans & Upgrade" icon="sparkles-outline" onPress={() => router.push("/upgrade" as any)} />
                   </>
                 ) : null}
@@ -1375,11 +1376,21 @@ function SettingsScreenContent() {
               <SettingsCard title="Family & Friend Invites" icon="gift-outline">
                 {referral?.mode === "plan" ? (
                   <>
-                    <InfoRow label="Invites available" value={`${referral.available} of ${referral.limit}`} />
+                    <InfoRow label="Free invites ready" value={String(referral.available_free ?? referral.available)} />
+                    <InfoRow label="Bought invites ready" value={String(referral.available_bought ?? 0)} />
                     <InfoRow label="Friends using an invite now" value={String(referral.active_accounts)} />
-                    {referral.reward_months ? <InfoRow label="Each invite gives a friend" value={`${referral.reward_months} months${referral.friend_plan ? ` of ${referral.friend_plan}` : ""}`} /> : null}
+                    {referral.devices_shared ? <InfoRow label="Your devices used by free invites" value={String(referral.devices_shared)} /> : null}
+                    {referral.reward_months ? <InfoRow label="A free invite gives a friend" value={`${referral.reward_months} months${referral.friend_plan ? ` of ${referral.friend_plan}` : ""}`} /> : null}
+                    {referral.extra_invites?.per_cycle ? <InfoRow label="Extra invites you can buy this cycle" value={`${referral.extra_invites.remaining} of ${referral.extra_invites.per_cycle}`} /> : null}
                     {referral.renews_at ? <InfoRow label="Use your invites by" value={formatAccountDateTime(referral.renews_at)} /> : null}
-                    <Text style={styles.help}>{referral.generation_disabled_reason || "12-month plans come with 1 invite (7 months for your friend) and 2-year plans with 2 invites (12 months each), on the same plan as yours. A used invite comes back when you renew a 12-month or 2-year plan. A code nobody uses within 7 days returns to you. When a friend's days end they move to the free plan unless they buy one."}</Text>
+                    <Text style={styles.help}>{"Netflix & Chill comes with 1 free invite every billing cycle (7 months for your friend) and We're Dating Now with 2 (12 months each), on the same plan as yours. Each friend on a free invite uses one of your devices. You can also buy extra invites (they use none of your devices). Invited friends keep their plan while you keep yours at the same tier or higher; if you don't renew or you move to a lower plan, they go to the free plan. A friend can buy a plan of their own any time. A code nobody uses within 7 days returns to you."}</Text>
+                    {referral.generation_disabled_reason ? <Text style={styles.help}>{referral.generation_disabled_reason}</Text> : null}
+                    {referral.available_bought ? (
+                      <Action label={referralBusy ? "Working…" : "Use a bought invite"} icon="gift-outline" onPress={() => void generateInvite("bought")} disabled={referralBusy} />
+                    ) : null}
+                    {referral.extra_invites?.packages?.length ? (
+                      <Action label="Buy an extra invite" icon="cart-outline" onPress={() => router.push("/pay" as any)} />
+                    ) : null}
                   </>
                 ) : (
                   <>
@@ -1393,10 +1404,10 @@ function SettingsScreenContent() {
                   </>
                 )}
                 <Action
-                  label={referralBusy ? "Working…" : "Generate Invite"}
+                  label={referralBusy ? "Working…" : referral?.mode === "plan" ? "Use a free invite" : "Generate Invite"}
                   icon="add-circle-outline"
-                  onPress={() => void generateInvite()}
-                  disabled={referralBusy || !referral || referral.available < 1}
+                  onPress={() => void generateInvite(referral?.mode === "plan" ? "free" : undefined)}
+                  disabled={referralBusy || !referral || (referral.mode === "plan" ? (referral.available_free ?? referral.available) < 1 : referral.available < 1)}
                 />
                 {referralStatus ? <Text style={styles.status}>{referralStatus}</Text> : null}
                 {referral?.invitations.length ? (

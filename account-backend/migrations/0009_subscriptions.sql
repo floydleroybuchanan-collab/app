@@ -21,10 +21,10 @@ CREATE TABLE IF NOT EXISTS sub_plans (
 INSERT OR IGNORE INTO sub_plans(id,name,tier,months,price_cents,connections,profiles,features,public) VALUES
  ('free',  'Breadcrumbs',        0,  0,     0, 1, 1, '["free_channels"]', 1),
  ('tier1', 'Just Friends',       1,  1,  1000, 1, 2, '["supplied_channels","vod","multiview"]', 1),
- ('tier2', 'We''re Talking Now', 2,  3,  2400, 2, 3, '["supplied_channels","vod","multiview"]', 1),
+ ('tier2', 'We''re Talking Now', 2,  3,  2400, 2, 4, '["supplied_channels","vod","multiview"]', 1),
  ('tier3', 'Fourplay',           3,  9,  6500, 2, 4, '["supplied_channels","vod","multiview"]', 1),
- ('tier4', 'Couch & Chill',      4, 12,  7500, 3, 5, '["supplied_channels","vod","multiview","priority_support"]', 1),
- ('tier5', 'We''re Dating Now',  5, 24, 11500, 4, 5, '["supplied_channels","vod","multiview","priority_support","early_access"]', 1),
+ ('tier4', 'Netflix & Chill',    4, 12,  7500, 4, 6, '["supplied_channels","vod","multiview","priority_support"]', 1),
+ ('tier5', 'We''re Dating Now',  5, 24, 11500, 6, 8, '["supplied_channels","vod","multiview","priority_support","early_access"]', 1),
  ('legacy','Member',            99,  0,     0, 5, 5, '["supplied_channels","vod","multiview","priority_support","early_access"]', 0);
 
 -- One row per viewer account once subscriptions are on.
@@ -35,7 +35,9 @@ CREATE TABLE IF NOT EXISTS sub_accounts (
  started_at INTEGER,
  paid_until INTEGER,                          -- NULL = no end (free, unlimited legacy)
  trial_used_at INTEGER,
- updated_at INTEGER NOT NULL
+ updated_at INTEGER NOT NULL,
+ -- Set while this account's plan comes from a Family & Friend invite (sub_referrals.id).
+ via_referral TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sub_accounts_due ON sub_accounts(status,paid_until);
 

@@ -15,7 +15,8 @@ import { cancelReminder } from "@/src/utils/notifications";
  */
 
 export const MAIN_PROFILE_ID = "main";
-export const MAX_PROFILES = 5;
+// The most any plan allows (We're Dating Now: 8). Each plan's own number is in profileLimit().
+export const MAX_PROFILES = 8;
 export const PROFILE_NAME_MAX = 20;
 
 const REGISTRY_KEY = "gs_profiles_v1";

@@ -46,6 +46,9 @@ CREATE TABLE IF NOT EXISTS sub_orders (
  original_cents INTEGER,
  -- When the "your invoice expires soon" reminder went out.
  nudged_at INTEGER,
+ -- plan: a plan (or renewal); invite: an extra Family & Friend invite (package_id).
+ kind TEXT NOT NULL DEFAULT 'plan' CHECK(kind IN('plan','invite')),
+ package_id TEXT,
  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN('open','submitted','approved','rejected','expired','canceled','reversed')),
  txn_id TEXT,
  txn_key TEXT,
@@ -96,6 +99,24 @@ ALTER TABLE sub_plans ADD COLUMN referral_months INTEGER NOT NULL DEFAULT 0;
 UPDATE sub_plans SET referral_invites=1, referral_months=7 WHERE id='tier4';
 UPDATE sub_plans SET referral_invites=2, referral_months=12 WHERE id='tier5';
 
+-- Extra Family & Friend invites a customer may buy per billing cycle, and the packages on sale.
+-- A bought invite does not use the buyer's devices; the friend gets the buyer's plan for the package months.
+ALTER TABLE sub_plans ADD COLUMN extra_invites INTEGER NOT NULL DEFAULT 0;
+UPDATE sub_plans SET extra_invites=1 WHERE id='tier4';
+UPDATE sub_plans SET extra_invites=2 WHERE id='tier5';
+CREATE TABLE IF NOT EXISTS sub_invite_packages (
+ id TEXT PRIMARY KEY,
+ plan_id TEXT NOT NULL REFERENCES sub_plans(id),
+ months INTEGER NOT NULL CHECK(months BETWEEN 1 AND 60),
+ price_cents INTEGER NOT NULL CHECK(price_cents >= 0),
+ currency TEXT NOT NULL DEFAULT 'USD',
+ active INTEGER NOT NULL DEFAULT 1,
+ updated_at INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO sub_invite_packages(id,plan_id,months,price_cents) VALUES
+ ('t4-6m','tier4',6,1500),('t4-12m','tier4',12,4000),
+ ('t5-6m','tier5',6,1500),('t5-12m','tier5',12,4000),('t5-18m','tier5',18,6500);
+
 -- One row per invite earned. available -> unused (code made) -> active (friend joined);
 -- or expired (plan time ended) / revoked (payment reversed).
 CREATE TABLE IF NOT EXISTS sub_referrals (
@@ -104,7 +125,14 @@ CREATE TABLE IF NOT EXISTS sub_referrals (
  source_ref TEXT NOT NULL,
  plan_id TEXT NOT NULL,
  months INTEGER NOT NULL,
- status TEXT NOT NULL CHECK(status IN('available','unused','active','expired','revoked')),
+ -- free: included with the plan (uses one of the inviter's devices); bought: an extra invite package.
+ kind TEXT NOT NULL DEFAULT 'free' CHECK(kind IN('free','bought')),
+ -- ended: the friend's invited plan ended (inviter's plan ended or dropped below it, own plan bought, payment reversed).
+ status TEXT NOT NULL CHECK(status IN('available','unused','active','expired','revoked','ended')),
+ ended_at INTEGER,
+ end_reason TEXT,
+ -- A bought invite: the plan purchase (billing cycle) it was bought in.
+ cycle_ref TEXT,
  granted_at INTEGER NOT NULL,
  valid_until INTEGER NOT NULL,
  invite_code TEXT,

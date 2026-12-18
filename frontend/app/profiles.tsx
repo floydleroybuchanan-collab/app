@@ -240,7 +240,7 @@ export default function ProfilesScreen() {
         <Text style={styles.help}>
           Each profile has its own favorites, recently watched channels, reminders and Video OnDemand history, and can hide
           channel groups and Video OnDemand genres. Playlists, the TV guide, Real-Debrid and screen settings are shared.
-          Profiles are saved on this device only (up to {MAX_PROFILES}).
+          Profiles are saved on this device only (up to {allowedProfiles} on your plan).
         </Text>
         <View style={styles.cards}>
           {profiles.map((profile) => (
@@ -261,11 +261,11 @@ export default function ProfilesScreen() {
               <Text style={styles.cardEdit}>Edit</Text>
             </Pressable>
           ))}
-          {profiles.length < MAX_PROFILES ? (
+          {profiles.length < allowedProfiles ? (
             <Pressable onPress={startNew} style={({ focused }: any) => [styles.card, styles.addCard, focused && styles.focused]} testID="profiles-add">
               <View style={styles.addCircle}><Ionicons name="add" size={ph(34)} color="#fff" /></View>
               <Text style={styles.cardName}>Add a profile</Text>
-              <Text style={styles.cardSummary}>{MAX_PROFILES - profiles.length} more allowed</Text>
+              <Text style={styles.cardSummary}>{allowedProfiles - profiles.length} more allowed</Text>
             </Pressable>
           ) : null}
         </View>

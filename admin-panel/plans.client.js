@@ -261,10 +261,32 @@ async function plansEdit(body, ticket) {
     const name = field(f, "Plan name", "name", "", "text", { required: true, maxLength: 40 });
     submit(f, "Add plan");
   }, "primary"));
-  table(body, ["Tier", "Name", "Length", "Price", "Devices", "Profiles", "Includes", "Shown", ""], plans, (p) => [
+  table(body, ["Tier", "Name", "Length", "Price", "Devices", "Profiles", "Invites", "Includes", "Shown", ""], plans, (p) => [
     p.tier, p.name, p.months ? p.months + " months" : "No end", money(p.price_cents, p.currency), p.connections, p.profiles,
+    p.referral_invites || p.extra_invites ? cell(`${p.referral_invites || 0} free`, `${p.referral_months || 0} months each · ${p.extra_invites || 0} to buy per cycle`) : "—",
     p.features.map((f) => FEATURE_LABELS[f] || f).join(", ") || "—", p.public && p.active ? "Yes" : "No", button("Edit", () => editPlanDialog(p)),
   ]);
+  // Extra Family & Friend invites customers can buy (a bought invite uses none of the buyer's devices).
+  const pk = (await api("/admin/subscription-invite-packages")).packages; if (ticket !== generation) return;
+  body.append(el("h2", "Extra Family & Friend invite packages"),
+    el("p", "What a customer pays for one extra invite and how many months their friend gets (on the customer's plan). How many they may buy per billing cycle is set on each plan (Edit → Extra invites to buy per cycle). Free invites use one of the inviter's devices; bought ones use none. Every invited plan ends if the inviter's plan ends or drops below it.", "help"));
+  body.append(button("Add a package", () => editPackageDialog(null, plans), "primary"));
+  table(body, ["Plan", "Friend gets", "Price", "On", ""], pk, (k) => [k.plan_name || k.plan_id, k.months + " months", money(k.price_cents, k.currency), k.active ? "Yes" : "No", button("Edit", () => editPackageDialog(k, plans))]);
+}
+
+function editPackageDialog(k, plans) {
+  const body = openDialog(k ? "Edit invite package" : "Add an invite package", k ? (k.plan_name || k.plan_id) : "One extra invite, bought by customers on the plan you pick.");
+  const f = form(body, async () => {
+    const payload = { months: Number(months.value), price_cents: Math.round(Number(price.value) * 100), active: active.checked };
+    if (k) await api(`/admin/subscription-invite-packages/${k.id}`, "PUT", payload);
+    else await api("/admin/subscription-invite-packages", "POST", { ...payload, plan_id: plan.value });
+    await saved(k ? "Package saved." : "Package added.");
+  });
+  const plan = k ? null : select(f, "Plan", "plan_id", plans.filter((p) => !["free", "legacy"].includes(p.id)).map((p) => [p.id, p.name]), "tier4");
+  const months = field(f, "Months the friend gets", "months", k ? k.months : 6, "number", { min: 1, max: 60 });
+  const price = field(f, "Price", "price", k ? (k.price_cents / 100).toFixed(2) : "15.00", "number", { min: 0, step: "0.01" });
+  const active = check(f, "On (customers can buy it)", "active", k ? k.active : true);
+  submit(f, k ? "Save package" : "Add package");
 }
 
 function editPlanDialog(p) {
@@ -274,7 +296,7 @@ function editPlanDialog(p) {
     await api(`/admin/subscription-plans/${p.id}`, "PUT", {
       name: name.value, months: Number(months.value), price_cents: Math.round(Number(price.value) * 100), currency: currency.value.toUpperCase(),
       connections: Number(devices.value), profiles: Number(profiles.value), features, public: shown.checked, active: active.checked,
-      referral_invites: Number(invites.value || 0), referral_months: Number(inviteMonths.value || 0),
+      referral_invites: Number(invites.value || 0), referral_months: Number(inviteMonths.value || 0), extra_invites: Number(extra.value || 0),
     });
     plansCache = null;
     await saved("Plan saved.");
@@ -285,10 +307,11 @@ function editPlanDialog(p) {
   const price = field(grid, "Price", "price", (p.price_cents / 100).toFixed(2), "number", { min: 0, step: "0.01" });
   const currency = field(grid, "Currency", "currency", p.currency, "text", { maxLength: 3 });
   const devices = field(grid, "Devices at once", "connections", p.connections, "number", { min: 1, max: 10 });
-  const profiles = field(grid, "Profiles", "profiles", p.profiles, "number", { min: 1, max: 5 });
+  const profiles = field(grid, "Profiles", "profiles", p.profiles, "number", { min: 1, max: 8 });
   const invites = field(grid, "Family & Friend invites per purchase (0 = none)", "referral_invites", p.referral_invites || 0, "number", { min: 0, max: 10 });
   const inviteMonths = field(grid, "Months each invite gives a friend (same tier)", "referral_months", p.referral_months || 0, "number", { min: 0, max: 60 });
-  if (["free", "legacy"].includes(p.id)) { invites.disabled = true; inviteMonths.disabled = true; }
+  const extra = field(grid, "Extra invites to buy per cycle (0 = none)", "extra_invites", p.extra_invites || 0, "number", { min: 0, max: 10 });
+  if (["free", "legacy"].includes(p.id)) { invites.disabled = true; inviteMonths.disabled = true; extra.disabled = true; }
   if (p.id === "free") { months.disabled = true; price.disabled = true; }
   f.append(el("h3", "Includes"));
   const boxes = {};

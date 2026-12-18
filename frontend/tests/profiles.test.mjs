@@ -10,7 +10,9 @@ test("Main keeps the original storage keys; other profiles get their own copy", 
   assert.match(core, /if \(!PERSONAL\.has\(key\) \|\| profileId === MAIN_PROFILE_ID\) return key;\s*return `\$\{key\}::profile:\$\{profileId\}`;/);
   for (const key of ["gs_favorites", "gs_recent", "gs_last_channel", "gs_reminders", "gs_favorite_folders", "gs_favorite_folders_seeded"])
     assert.match(core, new RegExp(`"${key}",`));
-  assert.match(core, /export const MAX_PROFILES = 5;/);
+  // The most any plan allows (We're Dating Now: 8); with paid plans off the 2.7.1 limit of 5 stays (entitlements.ts).
+  assert.match(core, /export const MAX_PROFILES = 8;/);
+  assert.match(await text("src/core/entitlements.ts"), /: Math\.min\(max, 5\);/);
   const store = await text("src/store.tsx");
   // Every personal read and write goes through the active profile's key.
   assert.doesNotMatch(store.slice(store.indexOf("export function GuideProvider(")), /[^(]\b(FAV_KEY|RECENT_KEY|LAST_CHANNEL_KEY|REM_KEY|FAVORITE_FOLDERS_KEY|FAVORITE_FOLDERS_SEEDED_KEY)\b(?!\))/);

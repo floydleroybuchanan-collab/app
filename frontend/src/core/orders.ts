@@ -13,6 +13,9 @@ const STATUSES: OrderStatus[] = ["open", "submitted", "approved", "rejected", "e
 export type PayMethod = { id: string; name: string; kind: string; details: string; instructions: string };
 export type Order = {
   reference: string;
+  /** plan, or invite: an extra Family & Friend invite (package_id). */
+  kind: "plan" | "invite";
+  package_id: string | null;
   plan_id: string;
   plan_name: string;
   months: number;
@@ -51,7 +54,10 @@ export function invoiceDownloadUrl(base: string, order: Order, format?: InvoiceF
 }
 /** Direct links to the owner (WhatsApp, Telegram), shown on every invoice. */
 export type ContactLinks = { whatsapp_url: string; telegram_url: string };
-export type OrdersPayload = { orders: Order[]; methods: PayMethod[]; plans: PlanSummary[]; accountCode: string; botUsername: string | null; contact: ContactLinks };
+export type InvitePackage = { id: string; months: number; price_cents: number; currency: string; plan_name: string };
+/** Extra Family & Friend invites this customer can buy now (a set number per billing cycle). */
+export type InviteOffer = { per_cycle: number; remaining: number; packages: InvitePackage[]; reason: string };
+export type OrdersPayload = { orders: Order[]; methods: PayMethod[]; plans: PlanSummary[]; accountCode: string; botUsername: string | null; contact: ContactLinks; invitePackages: InviteOffer };
 
 /** Only HTTPS links on WhatsApp's or Telegram's own address are used. */
 export function contactLink(value: unknown, kind: "whatsapp" | "telegram"): string {
@@ -73,6 +79,8 @@ export function sanitizeOrder(raw: unknown): Order | null {
   if (!REFERENCE.test(reference) || !status) return null;
   return {
     reference, status,
+    kind: o.kind === "invite" ? "invite" : "plan",
+    package_id: typeof o.package_id === "string" && /^[a-z0-9_-]{1,32}$/.test(o.package_id) ? o.package_id : null,
     plan_id: str(o.plan_id, 32), plan_name: str(o.plan_name, 80), months: num(o.months),
     amount_cents: Math.max(0, Math.round(num(o.amount_cents))), currency: str(o.currency, 3) || "USD",
     method_id: str(o.method_id, 64), method_name: str(o.method_name, 60),
@@ -106,7 +114,18 @@ export function sanitizeOrdersPayload(raw: unknown): OrdersPayload {
     accountCode: /^[A-Z0-9]{4}$/.test(str(d.account_code, 4)) ? str(d.account_code, 4) : "",
     botUsername: /^[A-Za-z0-9_]{3,64}$/.test(bot) ? bot : null,
     contact: { whatsapp_url: contactLink((d.contact as any)?.whatsapp_url, "whatsapp"), telegram_url: contactLink((d.contact as any)?.telegram_url, "telegram") },
+    invitePackages: sanitizeInviteOffer(d.invite_packages),
   };
+}
+
+export function sanitizeInviteOffer(raw: unknown): InviteOffer {
+  const v = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const packages = (Array.isArray(v.packages) ? v.packages : []).map((p: any): InvitePackage | null => {
+    if (!p || typeof p !== "object" || !/^[a-z0-9_-]{1,32}$/.test(String(p.id))) return null;
+    const months = Math.floor(num(p.months)), price = Math.round(num(p.price_cents));
+    return months >= 1 && months <= 60 && price >= 0 ? { id: String(p.id), months, price_cents: price, currency: str(p.currency, 3) || "USD", plan_name: str(p.plan_name, 40) } : null;
+  }).filter((p): p is InvitePackage => !!p).slice(0, 8);
+  return { per_cycle: Math.max(0, Math.floor(num(v.per_cycle))), remaining: Math.max(0, Math.floor(num(v.remaining))), packages, reason: str(v.reason, 200) };
 }
 
 /** Opens Mr. Charm already set up for this invoice (used for the QR code). */

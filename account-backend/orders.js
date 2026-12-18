@@ -12,6 +12,9 @@
 // 4. After checking, an owner/admin approves (the plan's time is added) or
 //    rejects with a reason, in the admin panel or with Mr. Charm.
 //
+// The same invoices also sell extra Family & Friend invites (kind "invite",
+// package_id): approving one gives the customer an invite instead of plan time.
+//
 // Nothing here runs unless SUBSCRIPTIONS=on.
 
 import { applyTime, entitlements, getPlan, publicPlans, recordPayment, removeTime, subscriptionsEnabled } from "./subscriptions.js";
@@ -21,7 +24,7 @@ import { contactLinks } from "./app-controls.js";
 import { blind, PII_FIELDS, seal, unsealRows } from "./pii.js";
 import { checkDiscount, checkDiscountAtApproval, discounted, useDiscount } from "./discounts.js";
 import { FORMATS, invoiceModel, renderInvoice } from "./invoice-docs.js";
-import { grantReferralInvites, revokeReferralInvites } from "./plan-referrals.js";
+import { checkInvitePurchase, grantBoughtInvite, grantReferralInvites, invitePackagesFor, revokeReferralInvites } from "./plan-referrals.js";
 
 const HOUR = 3600, DAY = 86400;
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O or 1/I mix-ups
@@ -98,7 +101,7 @@ function methodInput(body, existing) {
 
 export function publicOrder(o) {
   return {
-    reference: o.reference, plan_id: o.plan_id, plan_name: o.plan_name, months: Number(o.months),
+    reference: o.reference, kind: o.kind || "plan", package_id: o.package_id || null, plan_id: o.plan_id, plan_name: o.plan_name, months: Number(o.months),
     amount_cents: Number(o.amount_cents), currency: o.currency, method_id: o.method_id, method_name: o.method_name,
     status: o.status, txn_id: o.txn_id || null, created_at: Number(o.created_at), expires_at: Number(o.expires_at),
     submitted_at: o.submitted_at === null ? null : Number(o.submitted_at), decided_at: o.decided_at === null ? null : Number(o.decided_at),
@@ -136,6 +139,7 @@ export async function listOwnOrders(env, user) {
 
 export async function createOrder(env, user, body) {
   if (!subscriptionsEnabled(env)) fail("Route not found.", 404);
+  if (body?.package_id) return createInviteOrder(env, user, body);
   const at = now();
   const plan = await getPlan(env, String(body?.plan_id || ""));
   if (!plan || !plan.active || !plan.public || plan.id === "free" || plan.months < 1) fail("Choose a plan to pay for.", 400, "bad_plan");
@@ -150,7 +154,7 @@ export async function createOrder(env, user, body) {
   const price = discount ? discounted(plan.price_cents, discount.percent) : plan.price_cents;
   await run(env, "UPDATE sub_orders SET status='expired' WHERE user_id=?1 AND status='open' AND expires_at<=?2", [user.id, at]);
   // Asking twice for the same plan and method gives the same invoice back.
-  const same = await first(env, "SELECT * FROM sub_orders WHERE user_id=?1 AND status='open' AND plan_id=?2 AND method_id=?3 AND COALESCE(discount_code,'')=?4", [user.id, plan.id, method.id, discount?.code || ""]);
+  const same = await first(env, "SELECT * FROM sub_orders WHERE user_id=?1 AND status='open' AND kind='plan' AND plan_id=?2 AND method_id=?3 AND COALESCE(discount_code,'')=?4", [user.id, plan.id, method.id, discount?.code || ""]);
   if (same) return publicOrder(same);
   const active = await first(env, "SELECT COUNT(*) AS count FROM sub_orders WHERE user_id=?1 AND status IN('open','submitted')", [user.id]);
   if (Number(active?.count || 0) >= MAX_ACTIVE_ORDERS) fail("You already have invoices waiting. Pay or cancel one first.", 429, "too_many_orders");
@@ -167,6 +171,38 @@ export async function createOrder(env, user, body) {
       discount?.code || null, discount ? plan.price_cents : null]);
     if (changed(result)) {
       await event(env, user.id, user.id, "order_created", { reference, plan: plan.id, amount_cents: price, method: method.id, discount: discount?.code || null });
+      return publicOrder(await first(env, "SELECT * FROM sub_orders WHERE id=?1", [id]));
+    }
+  }
+  fail("Could not make an invoice right now. Try again.", 503, "order_busy");
+}
+
+/** An invoice for an extra Family & Friend invite (a package of the customer's plan; no discount codes). */
+async function createInviteOrder(env, user, body) {
+  const at = now();
+  if (user.role === "admin") fail("Admin accounts already have full access.", 409, "admin_account");
+  const method = await first(env, "SELECT * FROM sub_payment_methods WHERE id=?1 AND active=1", [String(body?.method_id || "")]);
+  if (!method) fail("Choose a way to pay.", 400, "bad_method");
+  await run(env, "UPDATE sub_orders SET status='expired' WHERE user_id=?1 AND status='open' AND expires_at<=?2", [user.id, at]);
+  const same = await first(env, "SELECT * FROM sub_orders WHERE user_id=?1 AND status='open' AND kind='invite' AND package_id=?2 AND method_id=?3", [user.id, String(body.package_id), method.id]);
+  if (same) return publicOrder(same);
+  const pkg = await checkInvitePurchase(env, user, body.package_id);
+  const active = await first(env, "SELECT COUNT(*) AS count FROM sub_orders WHERE user_id=?1 AND status IN('open','submitted')", [user.id]);
+  if (Number(active?.count || 0) >= MAX_ACTIVE_ORDERS) fail("You already have invoices waiting. Pay or cancel one first.", 429, "too_many_orders");
+  const today = await first(env, "SELECT COUNT(*) AS count FROM sub_orders WHERE user_id=?1 AND created_at>?2", [user.id, at - DAY]);
+  if (Number(today?.count || 0) >= MAX_ORDERS_PER_DAY) fail("Too many invoices today. Try again tomorrow.", 429, "too_many_orders");
+  const account = await first(env, "SELECT plan_id FROM sub_accounts WHERE user_id=?1", [user.id]);
+  const name = `Extra Family & Friend invite (${pkg.plan_name}, ${pkg.months} months)`;
+  const code = await accountCode(user.id);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const reference = `CM-${code}-${invoiceCode()}`;
+    const id = crypto.randomUUID();
+    const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    const result = await run(env, `INSERT OR IGNORE INTO sub_orders(id,reference,user_id,plan_id,plan_name,months,amount_cents,currency,method_id,method_name,method_details,method_instructions,download_key,status,created_at,expires_at,kind,package_id)
+      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'open',?14,?15,'invite',?16)`,
+    [id, reference, user.id, account.plan_id, name, pkg.months, pkg.price_cents, pkg.currency || "USD", method.id, method.name, method.details || "", method.instructions || "", key, at, at + orderHours(env) * HOUR, pkg.id]);
+    if (changed(result)) {
+      await event(env, user.id, user.id, "order_created", { reference, kind: "invite", package: pkg.id, amount_cents: pkg.price_cents, method: method.id });
       return publicOrder(await first(env, "SELECT * FROM sub_orders WHERE id=?1", [id]));
     }
   }
@@ -263,7 +299,13 @@ export async function approveOrder(env, reference, actor, body = {}) {
   if (!changed(claimed)) fail("This invoice was already " + order.status + ".", 409, "order_closed");
   let result;
   try {
-    result = await applyTime(env, order.user_id, order.plan_id, order.months, actor, "Invoice " + order.reference);
+    if ((order.kind || "plan") === "invite") {
+      // Still allowed: the customer is on the same plan and within this billing cycle's extra invites.
+      const user = await first(env, "SELECT * FROM users WHERE id=?1", [order.user_id]);
+      if (!user) fail("Account not found.", 404);
+      await checkInvitePurchase(env, user, order.package_id, { excludeOrderId: order.id });
+      result = await grantBoughtInvite(env, order);
+    } else result = await applyTime(env, order.user_id, order.plan_id, order.months, actor, "Invoice " + order.reference);
   } catch (e) {
     await run(env, "UPDATE sub_orders SET status=?2,decided_at=NULL,decided_by=NULL,decision_note='' WHERE id=?1", [order.id, order.status]);
     throw e;
@@ -271,11 +313,13 @@ export async function approveOrder(env, reference, actor, body = {}) {
   await recordPayment(env, { provider: "manual:" + order.method_id, provider_ref: order.reference, user_id: order.user_id, plan_id: order.plan_id,
     amount_cents: order.amount_cents, currency: order.currency, status: "paid" });
   await useDiscount(env, order.discount_code);
-  // 12-month and 2-year plans earn Family & Friend invites.
-  await grantReferralInvites(env, order.user_id, order.plan_id, order.months, order.reference, result.paid_until);
+  // 12-month and 2-year plans earn Family & Friend invites (a bought invite is one itself).
+  if ((order.kind || "plan") === "plan") await grantReferralInvites(env, order.user_id, order.plan_id, order.months, order.reference, result.paid_until);
   await event(env, order.user_id, actor, "order_approved", { reference: order.reference, note });
   const fresh = await first(env, "SELECT * FROM sub_orders WHERE id=?1", [order.id]);
-  await tellCustomer(env, fresh, `Your payment for ${fresh.plan_name} (${fresh.reference}) was confirmed. Your plan is active until ${new Date(result.paid_until * 1000).toISOString().slice(0, 10)}. Enjoy!`,
+  await tellCustomer(env, fresh, (fresh.kind || "plan") === "invite"
+    ? `Your payment for ${fresh.plan_name} (${fresh.reference}) was confirmed. Your extra invite is ready: open Family & Friend invites in the app, or send /friendcode, to make a code for your friend.`
+    : `Your payment for ${fresh.plan_name} (${fresh.reference}) was confirmed. Your plan is active until ${new Date(result.paid_until * 1000).toISOString().slice(0, 10)}. Enjoy!`,
     [...(fresh.download_key ? [[{ text: "📄 Download receipt", url: `${apiBase(env)}/invoice/${fresh.reference}/${fresh.download_key}` }]] : []), [{ text: "📅 My plan", callback_data: "plan:me" }]]);
   await alertStaff(env, fresh, "decided");
   return { order: publicOrder(fresh), paid_until: result.paid_until };
@@ -308,8 +352,10 @@ export async function reverseOrder(env, reference, actor, body = {}) {
   if (!order) fail("Invoice not found.", 404, "no_order");
   const claimed = await run(env, "UPDATE sub_orders SET status='reversed',decision_note=?3,decided_by=?2 WHERE id=?1 AND status='approved'", [order.id, actor, await seal(env, reason)]);
   if (!changed(claimed)) fail("Only an approved payment can be reversed.", 409, "order_closed");
-  const result = await removeTime(env, order.user_id, order.months, actor, "Payment " + order.reference + " reversed");
-  await revokeReferralInvites(env, order.reference);
+  const isInvite = (order.kind || "plan") === "invite";
+  // A reversed extra invite is taken back (a friend already using it goes to the free plan); a plan loses its time.
+  const result = isInvite ? { ended: false, paid_until: null } : await removeTime(env, order.user_id, order.months, actor, "Payment " + order.reference + " reversed");
+  await revokeReferralInvites(env, order.reference, { endFriends: isInvite });
   await run(env, "UPDATE sub_payments SET status='refunded' WHERE provider_ref=?1", [order.reference]);
   await event(env, order.user_id, actor, "order_reversed", { reference: order.reference, reason, ...result });
   return { order: publicOrder(await first(env, "SELECT * FROM sub_orders WHERE id=?1", [order.id])), ...result };
@@ -497,6 +543,7 @@ export async function ordersRoute(request, env, user, helpers) {
   const path = new URL(request.url).pathname, method = request.method;
   if (path === "/orders" && method === "GET") {
     return json({ success: true, orders: await listOwnOrders(env, user), methods: await activeMethods(env), plans: (await publicPlans(env)).filter((p) => p.id !== "free" && p.months > 0),
+      invite_packages: await invitePackagesFor(env, user),
       account_code: await accountCode(user.id), bot_username: await botUsername(env), contact: await contactLinks(env) });
   }
   if (path === "/orders" && method === "POST") return json({ success: true, order: await createOrder(env, user, await safeJson(request)) }, 201);

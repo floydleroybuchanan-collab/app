@@ -38,6 +38,8 @@ export default function PayScreen() {
   const [data, setData] = useState<OrdersPayload | null>(null);
   const [step, setStep] = useState<Step>("plan");
   const [planId, setPlanId] = useState<string | null>(null);
+  // An extra Family & Friend invite package being bought instead of a plan.
+  const [packageId, setPackageId] = useState<string | null>(null);
   const [order, setOrder] = useState<Order | null>(null);
   const [txn, setTxn] = useState("");
   // A code from a reminder ("Renew with 20% off") arrives already filled in.
@@ -88,13 +90,20 @@ export default function PayScreen() {
     try { const problem = await work(); if (problem) setMessage(problem); } finally { setBusy(false); }
   }, [busy]);
 
-  const choosePlan = (id: string) => { setPlanId(id); setStep("method"); setMessage(null); };
+  const choosePlan = (id: string) => { setPlanId(id); setPackageId(null); setStep("method"); setMessage(null); };
+  const choosePackage = (id: string) => { setPackageId(id); setPlanId(null); setStep("method"); setMessage(null); };
   const chooseMethod = (methodId: string) => act(async () => {
     if (changing && order) {
       const result = await payments({ kind: "method", reference: order.reference, methodId });
       if (result.error || !result.order) return result.error || "Could not change the payment method. Try again.";
       setOrder(result.order); setChanging(false); setStep("invoice"); void load();
       setMessage(`Now paying with ${result.order.method_name}. Your reference stays the same.`);
+      return null;
+    }
+    if (packageId) {
+      const bought = await payments({ kind: "create", planId: null, packageId, methodId });
+      if (bought.error || !bought.order) return bought.error || "Could not make the invoice. Try again.";
+      setOrder(bought.order); setTxn(""); setStep("invoice"); void load();
       return null;
     }
     if (!planId) return "Choose a plan first.";
@@ -123,6 +132,7 @@ export default function PayScreen() {
   const openOrder = (o: Order) => { setOrder(o); setTxn(o.txn_id || ""); setStep("invoice"); setMessage(null); };
 
   const plan = data?.plans.find((p) => p.id === planId) || null;
+  const invitePkg = data?.invitePackages.packages.find((p) => p.id === packageId) || null;
   const waiting = data ? liveOrders(data.orders) : [];
   const method = order && data ? data.methods.find((m) => m.id === order.method_id) : null;
   const proofLink = order ? telegramProofLink(data?.botUsername || null, order.reference) : null;
@@ -271,11 +281,13 @@ export default function PayScreen() {
                 </>
               ) : null}
             </>
-          ) : step === "method" && (plan || (changing && order)) ? (
+          ) : step === "method" && (plan || invitePkg || (changing && order)) ? (
             <>
-              <Text style={styles.section}>{changing && order ? `Pay another way for ${order.reference}` : `How will you pay for ${plan?.name}?`}</Text>
-              <Text style={styles.note}>{changing && order ? "Your reference and amount stay the same; only the payment details change." : plan ? `${money(plan.price_cents, plan.currency)} for ${plan.months} months. You'll pay outside the app, then an admin confirms it.` : ""}</Text>
-              {changing ? null : (
+              <Text style={styles.section}>{changing && order ? `Pay another way for ${order.reference}` : invitePkg ? "How will you pay for an extra invite?" : `How will you pay for ${plan?.name}?`}</Text>
+              <Text style={styles.note}>{changing && order ? "Your reference and amount stay the same; only the payment details change."
+                : invitePkg ? `${money(invitePkg.price_cents, invitePkg.currency)}: your friend gets ${invitePkg.months} months of ${invitePkg.plan_name}. It doesn't use any of your devices. Your friend keeps it while you keep your plan at the same tier or higher.`
+                : plan ? `${money(plan.price_cents, plan.currency)} for ${plan.months} months. You'll pay outside the app, then an admin confirms it.` : ""}</Text>
+              {changing || invitePkg ? null : (
                 <TextInput value={discountCode} onChangeText={(v) => setDiscountCode(v.toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 24))} placeholder="Discount code (optional)"
                   autoCapitalize="characters" autoCorrect={false} style={styles.input} testID="pay-discount" />
               )}
@@ -314,7 +326,21 @@ export default function PayScreen() {
                     current={ent.plan?.id === p.id} onPress={() => choosePlan(p.id)} testID={`pay-plan-${p.id}`} />
                 ))}
               </View>
-              <Text style={styles.note}>Every paid plan includes all Live TV channels, Video OnDemand and Multiview. Time is added to any plan you already have.</Text>
+              <Text style={styles.note}>{ent.via_invite
+                ? "Your plan now comes from a Family & Friend invite. A plan you buy is your own from today (the invited time isn't carried over) and no longer depends on the person who invited you."
+                : "Every paid plan includes all Live TV channels, Video OnDemand and Multiview. Time is added to any plan you already have."}</Text>
+              {data.invitePackages.packages.length ? (
+                <>
+                  <Text style={styles.section}>Extra Family & Friend invites</Text>
+                  <Text style={styles.note}>{`You can buy ${data.invitePackages.remaining} more this billing cycle. Your friend gets your plan, and it doesn't use any of your devices.`}</Text>
+                  <View style={styles.grid}>
+                    {data.invitePackages.packages.map((p) => (
+                      <Option key={p.id} title={`${p.months} months for a friend`} price={money(p.price_cents, p.currency)} sub={`Extra invite · ${p.plan_name}`} icon="gift-outline"
+                        onPress={() => choosePackage(p.id)} testID={`pay-invite-${p.id}`} />
+                    ))}
+                  </View>
+                </>
+              ) : null}
               <Text style={styles.note}>{"Prefer your phone? Link Mr. Charm in Settings → Account, then send /pay to Mr. Charm in Telegram to get the same invoice there."}</Text>
             </>
           )}

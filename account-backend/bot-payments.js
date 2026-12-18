@@ -25,7 +25,7 @@ import {
   applyTime, createGiftCodes, endPlan, entitlements, getPlan, makeUnlimited, publicPlans, redeemCode, setPlanUntil, subscriptionsEnabled,
 } from "./subscriptions.js";
 import { remindNow } from "./reminders.js";
-import { createPlanReferral, planReferralSummary } from "./plan-referrals.js";
+import { createPlanReferral, invitePackagesFor, planReferralSummary } from "./plan-referrals.js";
 import { contactLinks } from "./app-controls.js";
 import { redeemLinkCode } from "./bot-link.js";
 import { blind, normalEmail, PII_FIELDS, unseal, unsealRows } from "./pii.js";
@@ -37,7 +37,7 @@ const DAY = 86400;
 // Commands, by who may use them (also used for Telegram's command menu and the group privacy reply).
 export const CUSTOMER_COMMANDS = [
   ["plan", "My plan, what it includes and when it ends"], ["pay", "Pay for a plan (get an invoice)"], ["renew", "Renew my current plan"],
-  ["myinvoices", "My invoices and receipts"], ["discount", "Use a discount code: /discount CODE"], ["friends", "My Family & Friend invites"], ["friendcode", "Make a code for a friend"],
+  ["myinvoices", "My invoices and receipts"], ["discount", "Use a discount code: /discount CODE"], ["friends", "My Family & Friend invites"], ["friendcode", "Make a code for a friend"], ["buyinvite", "Buy an extra Family & Friend invite"],
   ["redeem", "Use a gift code"], ["plans", "Plans and prices"], ["contact", "Message the owner directly"], ["link", "Link my app account"],
   ["stopoffers", "Stop offers and announcements"], ["startoffers", "Get offers and announcements again"],
 ];
@@ -112,7 +112,9 @@ async function showPlan(env, chat, user) {
   if (!e.enabled) return say(env, chat, "Your account has full access.");
   const what = e.status === "free" ? "Free plan (Breadcrumbs)" : e.status === "trial" ? `Free trial (${e.plan.name})` : e.status === "legacy" ? "Unlimited (full access)" : e.plan.name;
   const ends = e.paid_until ? `Ends: ${date(e.paid_until)} (${daysLeft(e.paid_until)} days left)` : e.status === "free" ? "No end date" : "No end date";
-  const text = `Your plan: ${what}\n${ends}\nDevices at once: ${e.connections}\n\nIncludes:\n${(e.features || []).map((f) => "• " + (FEATURE_TEXT[f] || f)).join("\n") || "• Your own playlists"}` +
+  const text = `Your plan: ${what}\n${ends}\nDevices at once: ${e.connections}` +
+    (e.via_invite ? "\n\nThis plan comes from a Family & Friend invite. It lasts while the person who invited you keeps their plan. Get a plan of your own any time to keep watching no matter what." : "") +
+    `\n\nIncludes:\n${(e.features || []).map((f) => "• " + (FEATURE_TEXT[f] || f)).join("\n") || "• Your own playlists"}` +
     (e.latest_payment ? `\n\nLast payment: ${e.latest_payment.reference} · ${e.latest_payment.status === "approved" ? "confirmed" : e.latest_payment.status}` : "");
   const buttons = [];
   if (e.status !== "legacy") buttons.push([[e.status === "active" ? "💳 Renew or upgrade" : "💳 Get a plan", "buy:start"]]);
@@ -168,13 +170,32 @@ async function listInvoices(env, chat, user) {
 
 async function showFriends(env, chat, user) {
   const s = await planReferralSummary(env, user);
-  const text = `Family & Friend invites\n\nAvailable: ${s.available} of ${s.limit}` + (s.reward_months ? `\nEach gives a friend ${s.reward_months} months of ${s.friend_plan || "your plan"}` : "") +
-    (s.renews_at ? `\nUse them by ${date(s.renews_at)}` : "") + `\nFriends using one now: ${s.active_accounts}` + (s.generation_disabled_reason ? `\n\n${s.generation_disabled_reason}` : "");
-  return say(env, chat, text, s.available ? [[["🎁 Make a code for a friend", "ref:new"]]] : undefined);
+  const x = s.extra_invites || { packages: [], remaining: 0, per_cycle: 0 };
+  const text = `Family & Friend invites\n\nFree invites ready: ${s.available_free || 0}\nBought invites ready: ${s.available_bought || 0}` +
+    (s.reward_months ? `\nA free invite gives a friend ${s.reward_months} months of ${s.friend_plan || "your plan"}` : "") +
+    (s.renews_at ? `\nUse them by ${date(s.renews_at)}` : "") + `\nFriends using one now: ${s.active_accounts}` +
+    (s.devices_shared ? `\nFriends on free invites use ${s.devices_shared} of your devices` : "") +
+    (x.per_cycle ? `\n\nExtra invites you can buy this billing cycle: ${x.remaining} of ${x.per_cycle} (they don't use your devices)` : "") +
+    `\n\nInvited friends keep their plan while you keep yours at the same tier or higher.` +
+    (s.generation_disabled_reason && !x.packages.length ? `\n\n${s.generation_disabled_reason}` : "");
+  const buttons = [];
+  if (s.available_free) buttons.push([["🎁 Use a free invite", "ref:new:free"]]);
+  if (s.available_bought) buttons.push([["🎁 Use a bought invite", "ref:new:bought"]]);
+  for (const p of x.packages) buttons.push([[`🛒 Buy an invite: ${p.months} months for ${money(p.price_cents, p.currency)}`, "buy:x:" + p.id]]);
+  return say(env, chat, text, buttons.length ? buttons : undefined);
 }
-async function makeFriendCode(env, chat, user) {
+/** Ways to pay for an extra invite package. */
+async function chooseInviteMethod(env, chat, user, packageId) {
+  const offer = await invitePackagesFor(env, user);
+  const pkg = offer.packages.find((p) => p.id === packageId);
+  if (!pkg) return say(env, chat, offer.reason || "That invite package isn't available.");
+  const methods = await activeMethods(env);
+  if (!methods.length) return say(env, chat, "Paying isn't set up yet. Please message the owner: /contact");
+  return say(env, chat, `How will you pay for an extra invite (${pkg.months} months, ${money(pkg.price_cents, pkg.currency)})?`, methods.map((m) => [[m.name, `buy:y:${pkg.id}:${m.id}`]]));
+}
+async function makeFriendCode(env, chat, user, kind = null) {
   try {
-    const inv = await createPlanReferral(env, user);
+    const inv = await createPlanReferral(env, user, { kind });
     return say(env, chat, `Your friend code:\n${inv.invite_code}\n\nGive it to one friend. They type it in the app's "Invitation code" box when creating their account and get ${inv.months} months of your plan. The code works until ${date(inv.expires_at)}; if nobody uses it, the invite comes back to you.`);
   } catch (e) { if (e.status && e.status < 500) return say(env, chat, e.message); throw e; }
 }
@@ -442,7 +463,9 @@ export async function paymentUpdate(env, id, update, message, text, callback, pr
         }
       } else if (parts[0] === "chg") await sendInvoice(env, id, withUrl(env, await changeOrderMethod(env, user, parts[1], { method_id: parts.slice(2).join(":") })));
       else if (data === "ref:show") await showFriends(env, id, user);
-      else if (data === "ref:new") await makeFriendCode(env, id, user);
+      else if (data === "ref:new" || data === "ref:new:free" || data === "ref:new:bought") await makeFriendCode(env, id, user, parts[2] || null);
+      else if (parts[0] === "buy" && parts[1] === "x") await chooseInviteMethod(env, id, user, parts[2]);
+      else if (parts[0] === "buy" && parts[1] === "y") await sendInvoice(env, id, withUrl(env, await createOrder(env, user, { package_id: parts[2], method_id: parts.slice(3).join(":") })));
     } catch (e) { if (e.status && e.status < 500) await say(env, id, e.message); else throw e; }
     return true;
   }
@@ -496,7 +519,7 @@ export async function paymentUpdate(env, id, update, message, text, callback, pr
     if (command === "plans") { await showPlans(env, id, !!(await linkedUser(env, id))); return true; }
     if (command === "contact") { await sendContact(env, id); return true; }
     if (command === "link") { await say(env, id, "To link your app account: in the app open Settings, then Account, then \"Link Mr. Charm\", and scan the code (TV) or tap the button (phone)."); return true; }
-    if (!["plan", "myplan", "pay", "renew", "myinvoices", "cancelinvoice", "redeem", "friends", "friendcode", "discount"].includes(command)) return false;
+    if (!["plan", "myplan", "pay", "renew", "myinvoices", "cancelinvoice", "redeem", "friends", "friendcode", "buyinvite", "discount"].includes(command)) return false;
     const user = await linkedUser(env, id);
     if (!user) { await say(env, id, NOT_LINKED); return true; }
     try {
@@ -520,7 +543,7 @@ export async function paymentUpdate(env, id, update, message, text, callback, pr
       } else if (command === "redeem") {
         if (!args.length) await say(env, id, "Use /redeem YOUR-GIFT-CODE");
         else { const e = await redeemCode(env, user, { code: args.join("") }); await say(env, id, `Code accepted. You're on ${e.plan.name}${e.paid_until ? " until " + date(e.paid_until) : ""}. Enjoy!`); }
-      } else if (command === "friends") await showFriends(env, id, user);
+      } else if (command === "friends" || command === "buyinvite") await showFriends(env, id, user);
       else if (command === "friendcode") await makeFriendCode(env, id, user);
     } catch (e) { if (e.status && e.status < 500) await say(env, id, e.message); else throw e; }
     return true;

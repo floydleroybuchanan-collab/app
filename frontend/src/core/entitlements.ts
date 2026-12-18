@@ -31,6 +31,8 @@ export type Entitlements = {
   connections?: number;
   profiles?: number;
   features?: PlanFeature[];
+  /** The plan comes from a Family & Friend invite: it follows the inviter's plan until the customer buys their own. */
+  via_invite?: boolean;
   trial?: { available: boolean; days: number; plan: string | null };
   plans?: PlanSummary[];
   payment_methods?: string[];
@@ -92,6 +94,7 @@ export function sanitizeEntitlements(raw: unknown): Entitlements | null {
     connections: Math.max(1, num(value.connections, 1)),
     profiles: Math.max(1, num(value.profiles, 1)),
     features: features(value.features),
+    via_invite: value.via_invite === true,
     trial: { available: value.trial?.available === true, days: num(value.trial?.days, 7), plan: typeof value.trial?.plan === "string" ? value.trial.plan : null },
     plans: Array.isArray(value.plans) ? value.plans.map(cleanPlan).filter((plan): plan is PlanSummary => !!plan) : [],
     payment_methods: Array.isArray(value.payment_methods) ? value.payment_methods.filter((m: unknown) => typeof m === "string").slice(0, 12) : [],
@@ -157,7 +160,8 @@ export function canUse(value: Entitlements | null, feature: PlanFeature): boolea
 /** Most profiles this account may have (Settings > Profiles). */
 export function profileLimit(value: Entitlements | null, max: number): number {
   const effective = effectiveEntitlements(value);
-  return effective.enabled ? Math.max(1, Math.min(max, effective.profiles || 1)) : max;
+  // With paid plans off, the 2.7.1 limit of 5 profiles stays.
+  return effective.enabled ? Math.max(1, Math.min(max, effective.profiles || 1)) : Math.min(max, 5);
 }
 
 export function formatPrice(plan: Pick<PlanSummary, "price_cents" | "currency">): string {

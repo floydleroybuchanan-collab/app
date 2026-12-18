@@ -195,8 +195,22 @@ Customers can switch the payment method on an unpaid invoice (same reference).
   identity; both run only in GitHub Actions.
 
 ## Family & Friend invites (paid plans)
-- Buying a 12-month plan (Couch & Chill) gives 1 invite; a 2-year plan (We're Dating Now) gives 2.
+- Buying a 12-month plan (Netflix & Chill) gives 1 FREE invite; a 2-year plan (We're Dating Now) gives 2.
   Lower tiers give none. Set per plan in the panel plan editor (invites per purchase, months per invite).
+- A friend on a FREE invite uses one of the inviter's devices (Netflix & Chill 4 → 3 while the friend's
+  invited plan lasts). The friend watches on 1 device.
+- EXTRA invites can be bought, a set number per billing cycle (Netflix & Chill 1, We're Dating Now 2; panel
+  plan editor → "Extra invites to buy per cycle"). Packages (Plans & Lines → Plans → Extra Family & Friend
+  invite packages): Netflix & Chill $15 = 6 months, $40 = 12 months; We're Dating Now $15 = 6, $40 = 12,
+  $65 = 18 months. Bought with a normal invoice (kind "invite"); approving it gives an invite, not plan time.
+  Bought invites use none of the buyer's devices. The billing cycle starts at the purchase that gave the
+  free invites (renewing starts a new one); waiting invoices for invites count toward the limit.
+- EVERY invited plan (free or bought) lasts only while the inviter keeps an active plan at the same tier
+  or higher. If the inviter's plan ends, or moves to a lower tier, the friends go to the free plan (at once,
+  and the minute job checks again). Unused invites above the inviter's new tier stop working.
+- A friend can buy a plan of their own at any time: from then on it is theirs, no longer tied to the
+  inviter (the invited time is not carried over), and a free invite's device goes back to the inviter.
+- A reversed payment for an extra invite takes it back; a friend already using it goes to the free plan.
 - Each invite gives a friend 7 months (12-month plan) or 12 months (2-year plan) of the same tier the invite
   was earned from. Then the friend is on the free plan unless they buy one. A friend's time never earns
   invites (it is not a purchase); if the friend later buys a 12-month or 2-year plan, they earn invites.
@@ -237,11 +251,11 @@ installed (they cannot be changed remotely): for those, choose Soft or Strict in
 | Tier | Name | Length | Price | Family & Friend invites |
 |---|---|---|---|---|
 | 0 | Breadcrumbs (free) | — | Free: limited Live TV, VOD locked | — |
-| 1 | Just Friends | 1 month | $10 | — |
-| 2 | We're Talking Now | 3 months | $24 | — |
-| 3 | Fourplay | 9 months | $65 | — |
-| 4 | Couch & Chill | 12 months | $75 | 1 per purchase (7 months for the friend) |
-| 5 | We're Dating Now | 24 months | $115 | 2 per purchase (12 months each) |
+| 1 | Just Friends | 1 month | $10 · 1 device · 2 profiles | — |
+| 2 | We're Talking Now | 3 months | $24 · 2 devices · 4 profiles | — |
+| 3 | Fourplay | 9 months | $65 · 2 devices · 4 profiles | — |
+| 4 | Netflix & Chill | 12 months | $75 · 4 devices · 6 profiles · priority support | 1 free per cycle (7 months); buy 1 more per cycle ($15 = 6 mo, $40 = 12 mo) |
+| 5 | We're Dating Now | 24 months | $115 · 6 devices · 8 profiles · priority support · early access | 2 free per cycle (12 months each); buy up to 2 more ($15 = 6, $40 = 12, $65 = 18 mo) |
 
 ## Free tier line
 Plans & Lines → Lines → Add a free-tier line → M3U, playlist

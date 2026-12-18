@@ -117,7 +117,7 @@ export default {
         const hideMatch = path.match(/^\/referrals\/invites\/([0-9a-f-]{36})$/);
         if (path === "/referrals" && request.method === "GET") return json({ success: true, referral: await planReferralSummary(env, auth.user) });
         if (path === "/referrals/invites" && request.method === "POST") {
-          const invitation = await createPlanReferral(env, auth.user);
+          const invitation = await createPlanReferral(env, auth.user, await request.json().catch(() => ({})));
           await audit(env, auth.user.id, auth.user.id, "referral_invite_created", null);
           return json({ success: true, invitation, referral: await planReferralSummary(env, auth.user) }, 201);
         }
